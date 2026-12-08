@@ -3,7 +3,6 @@ package com.jingerlab.wakegauntlet
 import android.app.*
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.RingtoneManager
 import android.net.Uri
@@ -21,8 +20,10 @@ enum class GauntletStage {
     IDLE,
     STAGE_1_FINGER_BALL,
     STAGE_2_ROOM_LIGHT,
-    STAGE_3_FACE_AND_HEAD,
-    STAGE_4_COGNITIVE_SPRINT,
+    STAGE_3A_FACE_GAZE,
+    STAGE_3B_HEAD_EXERCISES,
+    STAGE_4_PUZZLE_OR_MAZE,
+    STAGE_5_COGNITIVE_SPRINT,
     COMPLETED
 }
 
@@ -86,10 +87,11 @@ class AlarmForegroundService : Service() {
     private fun armRandomWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
-            // If gauntlet is not finished within 6.5 minutes total, trigger random penalty loop
-            delay(390_000L)
+            delay(420_000L) // 7-minute overall safety ceiling
             if (currentStage.value != GauntletStage.COMPLETED && currentStage.value != GauntletStage.IDLE) {
-                sendBroadcastOrReset()
+                resetCount.value += 1
+                currentStage.value = GauntletStage.STAGE_1_FINGER_BALL
+                scheduleRandomPenaltyBeep()
             }
         }
     }
@@ -97,7 +99,6 @@ class AlarmForegroundService : Service() {
     private fun scheduleRandomPenaltyBeep() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
-            // Unpredictable interval between 15 seconds and 135 seconds
             val randomDelayMs = Random.nextLong(15_000L, 135_000L)
             delay(randomDelayMs)
             if (currentStage.value != GauntletStage.COMPLETED && currentStage.value != GauntletStage.IDLE) {
@@ -106,12 +107,6 @@ class AlarmForegroundService : Service() {
                 launchActivity()
             }
         }
-    }
-
-    private fun sendBroadcastOrReset() {
-        resetCount.value += 1
-        currentStage.value = GauntletStage.STAGE_1_FINGER_BALL
-        scheduleRandomPenaltyBeep()
     }
 
     private fun playAlarmAudio(isPenalty: Boolean) {

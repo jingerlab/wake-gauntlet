@@ -66,7 +66,6 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestMultiplePermissions()
                 ) {}
 
-                // Wait until window is settled before requesting runtime permissions
                 LaunchedEffect(Unit) {
                     delay(600L)
                     val perms = mutableListOf<String>()
@@ -127,19 +126,34 @@ class MainActivity : ComponentActivity() {
                         Stage2RoomLightScreen(
                             lux = lux,
                             frameLuma = telemetry.frameLuma,
-                            onLightVerified = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_3_FACE_AND_HEAD },
+                            onLightVerified = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_3A_FACE_GAZE },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
                     }
-                    GauntletStage.STAGE_3_FACE_AND_HEAD -> {
-                        Stage3FaceAndHeadScreen(
+                    GauntletStage.STAGE_3A_FACE_GAZE -> {
+                        Stage3AFaceGazeScreen(
                             telemetry = telemetry,
-                            onStage3Passed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_4_COGNITIVE_SPRINT },
+                            onPassed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_3B_HEAD_EXERCISES },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
                     }
-                    GauntletStage.STAGE_4_COGNITIVE_SPRINT -> {
-                        Stage4CognitiveSprintScreen(
+                    GauntletStage.STAGE_3B_HEAD_EXERCISES -> {
+                        Stage3BHeadExercisesScreen(
+                            telemetry = telemetry,
+                            onPassed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_4_PUZZLE_OR_MAZE },
+                            onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
+                        )
+                    }
+                    GauntletStage.STAGE_4_PUZZLE_OR_MAZE -> {
+                        Stage4PuzzleOrMazeScreen(
+                            telemetry = telemetry,
+                            lux = lux,
+                            onPassed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_5_COGNITIVE_SPRINT },
+                            onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
+                        )
+                    }
+                    GauntletStage.STAGE_5_COGNITIVE_SPRINT -> {
+                        Stage5CognitiveSprintScreen(
                             telemetry = telemetry,
                             lux = lux,
                             onSprintComplete = { sendServiceAction(AlarmForegroundService.ACTION_DISMISS_COMPLETE) },
