@@ -32,6 +32,8 @@ class AlarmForegroundService : Service() {
     companion object {
         const val CHANNEL_ID = "wake_gauntlet_channel"
         const val ACTION_START_ALARM = "START_ALARM"
+        const val ACTION_START_TEST = "START_TEST"
+        const val ACTION_EXIT_TEST = "EXIT_TEST"
         const val ACTION_SILENCE_FOR_GAUNTLET = "SILENCE_FOR_GAUNTLET"
         const val ACTION_FAIL_AND_RESET = "FAIL_AND_RESET"
         const val ACTION_DISMISS_COMPLETE = "DISMISS_COMPLETE"
@@ -39,6 +41,7 @@ class AlarmForegroundService : Service() {
         val currentStage = MutableStateFlow(GauntletStage.IDLE)
         val penaltyBeepActive = MutableStateFlow(false)
         val resetCount = MutableStateFlow(0)
+        val isTestMode = MutableStateFlow(false)
     }
 
     private var player: ExoPlayer? = null
@@ -53,11 +56,35 @@ class AlarmForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_ALARM -> {
+                isTestMode.value = false
+                resetCount.value = 0
                 penaltyBeepActive.value = false
                 currentStage.value = GauntletStage.STAGE_1_FINGER_BALL
                 startForegroundWithFullScreen()
                 playAlarmAudio(isPenalty = false)
                 launchActivity()
+            }
+            ACTION_START_TEST -> {
+                isTestMode.value = true
+                resetCount.value = 0
+                penaltyBeepActive.value = false
+                currentStage.value = GauntletStage.STAGE_1_FINGER_BALL
+                startForegroundWithFullScreen()
+                playAlarmAudio(isPenalty = false)
+                launchActivity()
+            }
+            ACTION_EXIT_TEST -> {
+                if (isTestMode.value) {
+                    watchdogJob?.cancel()
+                    player?.stop()
+                    player?.release()
+                    player = null
+                    isTestMode.value = false
+                    penaltyBeepActive.value = false
+                    currentStage.value = GauntletStage.IDLE
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
             ACTION_SILENCE_FOR_GAUNTLET -> {
                 player?.pause()
@@ -76,6 +103,7 @@ class AlarmForegroundService : Service() {
                 player?.stop()
                 player?.release()
                 player = null
+                isTestMode.value = false
                 currentStage.value = GauntletStage.COMPLETED
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -87,7 +115,7 @@ class AlarmForegroundService : Service() {
     private fun armRandomWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = serviceScope.launch {
-            delay(420_000L) // 7-minute overall safety ceiling
+            delay(420_000L)
             if (currentStage.value != GauntletStage.COMPLETED && currentStage.value != GauntletStage.IDLE) {
                 resetCount.value += 1
                 currentStage.value = GauntletStage.STAGE_1_FINGER_BALL
@@ -147,7 +175,7 @@ class AlarmForegroundService : Service() {
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle("WakeGauntlet Active")
+            .setContentTitle(if (isTestMode.value) "WakeGauntlet (Test Mode)" else "WakeGauntlet Active")
             .setContentText("Complete all checks to dismiss alarm.")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)

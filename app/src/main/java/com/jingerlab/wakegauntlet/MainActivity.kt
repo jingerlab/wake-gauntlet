@@ -7,6 +7,7 @@ import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -31,6 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.work.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -142,7 +146,6 @@ object AlarmStorage {
             }
         }
 
-        // Schedule evening track pre-fetch 7 hours before the earliest active alarm
         val wm = WorkManager.getInstance(context)
         if (earliestEnabledMillis != null) {
             val prefetchDelay = (earliestEnabledMillis - System.currentTimeMillis() - TimeUnit.HOURS.toMillis(7))
@@ -186,6 +189,7 @@ class MainActivity : ComponentActivity() {
                 val stage by AlarmForegroundService.currentStage.collectAsState()
                 val penaltyBeep by AlarmForegroundService.penaltyBeepActive.collectAsState()
                 val resetCount by AlarmForegroundService.resetCount.collectAsState()
+                val isTestMode by AlarmForegroundService.isTestMode.collectAsState()
                 val lux by (lightMonitor?.currentLux ?: kotlinx.coroutines.flow.MutableStateFlow(0f)).collectAsState()
                 var telemetry by remember { mutableStateOf(FaceTelemetry()) }
 
@@ -221,11 +225,20 @@ class MainActivity : ComponentActivity() {
                     onDispose { lightMonitor?.stop() }
                 }
 
-                BackHandler(enabled = stage != GauntletStage.IDLE && stage != GauntletStage.COMPLETED) {}
+                // Back button exits only if in Test Mode; strictly blocked during real alarms
+                BackHandler(enabled = stage != GauntletStage.IDLE && stage != GauntletStage.COMPLETED) {
+                    if (isTestMode) {
+                        sendServiceAction(AlarmForegroundService.ACTION_EXIT_TEST)
+                    }
+                }
 
                 if (stage != GauntletStage.IDLE && stage != GauntletStage.COMPLETED) {
                     FrontCameraBinder { telemetry = it }
                 }
+
+                val onExitTestCallback: (() -> Unit)? = if (isTestMode) {
+                    { sendServiceAction(AlarmForegroundService.ACTION_EXIT_TEST) }
+                } else null
 
                 when (stage) {
                     GauntletStage.IDLE, GauntletStage.COMPLETED -> {
@@ -246,6 +259,7 @@ class MainActivity : ComponentActivity() {
                         Stage1FingerBallScreen(
                             isPenaltyBeep = penaltyBeep,
                             resetCount = resetCount,
+                            onExitTest = onExitTestCallback,
                             onCompleted = { sendServiceAction(AlarmForegroundService.ACTION_SILENCE_FOR_GAUNTLET) }
                         )
                     }
@@ -253,6 +267,7 @@ class MainActivity : ComponentActivity() {
                         Stage2RoomLightScreen(
                             lux = lux,
                             frameLuma = telemetry.frameLuma,
+                            onExitTest = onExitTestCallback,
                             onLightVerified = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_3A_FACE_GAZE },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
@@ -260,6 +275,7 @@ class MainActivity : ComponentActivity() {
                     GauntletStage.STAGE_3A_FACE_GAZE -> {
                         Stage3AFaceGazeScreen(
                             telemetry = telemetry,
+                            onExitTest = onExitTestCallback,
                             onPassed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_3B_HEAD_EXERCISES },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
@@ -267,6 +283,7 @@ class MainActivity : ComponentActivity() {
                     GauntletStage.STAGE_3B_HEAD_EXERCISES -> {
                         Stage3BHeadExercisesScreen(
                             telemetry = telemetry,
+                            onExitTest = onExitTestCallback,
                             onPassed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_4_PUZZLE_OR_MAZE },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
@@ -275,6 +292,7 @@ class MainActivity : ComponentActivity() {
                         Stage4PuzzleOrMazeScreen(
                             telemetry = telemetry,
                             lux = lux,
+                            onExitTest = onExitTestCallback,
                             onPassed = { AlarmForegroundService.currentStage.value = GauntletStage.STAGE_5_COGNITIVE_SPRINT },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
@@ -283,6 +301,7 @@ class MainActivity : ComponentActivity() {
                         Stage5CognitiveSprintScreen(
                             telemetry = telemetry,
                             lux = lux,
+                            onExitTest = onExitTestCallback,
                             onSprintComplete = { sendServiceAction(AlarmForegroundService.ACTION_DISMISS_COMPLETE) },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
                         )
@@ -355,8 +374,35 @@ fun HomeDashboardScreen(
 
     var isDownloading by remember { mutableStateOf(false) }
     var downloadPhaseText by remember { mutableStateOf("Idle") }
-    val statusBanner = if (lastCompleted) "Gauntlet cleared! Have a sharp day." else "Active Alarms: ${alarms.count { it.enabled }}"
+    var isPreviewPlaying by remember { mutableStateOf(false) }
 
+    val previewPlayer = remember {
+        ExoPlayer.Builder(context).build()
+    }
+
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    isPreviewPlaying = false
+                }
+            }
+        }
+        previewPlayer.addListener(listener)
+        onDispose {
+            previewPlayer.removeListener(listener)
+            previewPlayer.release()
+        }
+    }
+
+    fun stopPreview() {
+        if (previewPlayer.isPlaying) {
+            previewPlayer.stop()
+        }
+        isPreviewPlaying = false
+    }
+
+    val statusBanner = if (lastCompleted) "Gauntlet cleared! Have a sharp day." else "Active Alarms: ${alarms.count { it.enabled }}"
     val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     LaunchedEffect(Unit) {
@@ -398,10 +444,10 @@ fun HomeDashboardScreen(
         }
     }
 
-    val fileExists = remember(cachedTime, isDownloading) {
-        val f = File(context.filesDir, "tonight_alarm.mp3")
-        f.exists() && f.length() > 100_000L
+    val cachedFile = remember(cachedTime, isDownloading) {
+        File(context.filesDir, "tonight_alarm.mp3")
     }
+    val fileExists = cachedFile.exists() && cachedFile.length() > 100_000L
 
     val formattedTime = remember(cachedTime) {
         if (cachedTime > 0L) {
@@ -443,7 +489,6 @@ fun HomeDashboardScreen(
             Spacer(Modifier.height(12.dp))
         }
 
-        // Add Alarm Button
         Button(
             onClick = {
                 val now = Calendar.getInstance()
@@ -459,7 +504,6 @@ fun HomeDashboardScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Multiple Alarms List
         if (alarms.isEmpty()) {
             Surface(
                 color = Color(0xFF151920),
@@ -535,9 +579,9 @@ fun HomeDashboardScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // Fetch Music Track Button
         OutlinedButton(
             onClick = {
+                stopPreview()
                 val req = OneTimeWorkRequestBuilder<EveningTrackWorker>()
                     .addTag("evening_track_download")
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -556,7 +600,7 @@ fun HomeDashboardScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Live Track Cache Status Card
+        // Live Track Cache Status + Preview Player Card
         Surface(
             color = Color(0xFF151920),
             shape = RoundedCornerShape(12.dp),
@@ -591,6 +635,30 @@ fun HomeDashboardScreen(
                     Text("Song: $cachedTitle", color = Color.White, fontSize = 13.sp, maxLines = 2)
                     if (fileExists) {
                         Text("Size: $cachedSize  •  Fetched: $formattedTime", color = Color.Gray, fontSize = 12.sp)
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                if (isPreviewPlaying) {
+                                    stopPreview()
+                                } else {
+                                    previewPlayer.stop()
+                                    previewPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(cachedFile)))
+                                    previewPlayer.prepare()
+                                    previewPlayer.play()
+                                    isPreviewPlaying = true
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isPreviewPlaying) Color(0xFFFF5252) else Color(0xFF00B0FF)
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(42.dp)
+                        ) {
+                            Text(
+                                text = if (isPreviewPlaying) "■ Stop Song Preview" else "▶ Play & Check Cached Song",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     } else if (downloadPhaseText.startsWith("Download failed")) {
                         Text(downloadPhaseText, color = Color(0xFFFF5252), fontSize = 12.sp)
                     }
@@ -600,16 +668,17 @@ fun HomeDashboardScreen(
 
         Spacer(Modifier.height(18.dp))
         TextButton(onClick = {
+            stopPreview()
             if (!hasCamera) {
                 onRequestPermissions()
             } else {
                 val i = Intent(context, AlarmForegroundService::class.java).apply {
-                    action = AlarmForegroundService.ACTION_START_ALARM
+                    action = AlarmForegroundService.ACTION_START_TEST
                 }
                 ContextCompat.startForegroundService(context, i)
             }
         }) {
-            Text("Test Full Gauntlet Now", color = Color(0xFFFF9800))
+            Text("Test Full Gauntlet Now (With Exit Option)", color = Color(0xFFFF9800))
         }
     }
 }

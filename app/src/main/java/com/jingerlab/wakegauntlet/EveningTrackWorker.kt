@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class EveningTrackWorker(
@@ -19,72 +20,91 @@ class EveningTrackWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            setProgress(workDataOf("status" to "Searching open audio catalog..."))
+            setProgress(workDataOf("status" to "Connecting to Audius music network..."))
 
             val client = OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(45, TimeUnit.SECONDS)
+                .followRedirects(true)
                 .build()
 
-            val randomPage = (1..45).random()
-            val searchUrl = "https://archive.org/advancedsearch.php?q=mediatype:(audio)+AND+format:(VBR+MP3)&fl[]=identifier,title&rows=25&page=$randomPage&output=json"
-            val searchResp = client.newCall(Request.Builder().url(searchUrl).build()).execute()
-            val bodyStr = searchResp.body?.string()
-                ?: return@withContext Result.failure(workDataOf("error" to "Empty catalog response"))
+            val prefs = applicationContext.getSharedPreferences("wake_prefs", Context.MODE_PRIVATE)
+            val playedIds = prefs.getStringSet("played_audius_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
 
-            val docs = JSONObject(bodyStr)
-                .getJSONObject("response")
-                .getJSONArray("docs")
+            // Pick a random genre and time window so every day pulls a fresh vibe
+            val genres = listOf(
+                "Electronic", "Pop", "Rock", "Alternative", "Hip-Hop/Rap",
+                "Dance", "House", "Jazz", "Acoustic", "Classical", "R&B/Soul", "Ambient"
+            )
+            val timeWindows = listOf("week", "month", "year", "allTime")
+            val chosenGenre = genres.random()
+            val chosenTime = timeWindows.random()
+            val encodedGenre = URLEncoder.encode(chosenGenre, "UTF-8")
 
-            if (docs.length() == 0) {
-                return@withContext Result.failure(workDataOf("error" to "No tracks returned"))
-            }
+            setProgress(workDataOf("status" to "Fetching $chosenGenre tracks ($chosenTime)..."))
 
-            val chosen = docs.getJSONObject((0 until docs.length()).random())
-            val identifier = chosen.getString("identifier")
-            val title = chosen.optString("title", identifier)
+            val listUrl = "https://api.audius.co/v1/tracks/trending?genre=$encodedGenre&time=$chosenTime&limit=50&app_name=WakeGauntlet"
+            val listResp = client.newCall(Request.Builder().url(listUrl).build()).execute()
+            val listBody = listResp.body?.string()
+                ?: return@withContext Result.failure(workDataOf("error" to "Empty Audius response"))
 
-            setProgress(workDataOf("status" to "Resolving audio stream for \"$title\"..."))
+            val dataArray = JSONObject(listBody).optJSONArray("data")
+                ?: return@withContext Result.failure(workDataOf("error" to "No tracks in response"))
 
-            val metaUrl = "https://archive.org/metadata/$identifier/files"
-            val metaResp = client.newCall(Request.Builder().url(metaUrl).build()).execute()
-            val files = JSONObject(metaResp.body?.string() ?: return@withContext Result.retry())
-                .getJSONArray("result")
+            // Collect valid unplayed songs between 90 seconds and 8 minutes
+            data class CandidateSong(val id: String, val title: String, val artist: String, val durationSec: Int)
+            val candidates = mutableListOf<CandidateSong>()
 
-            var mp3Name: String? = null
-            for (i in 0 until files.length()) {
-                val f = files.getJSONObject(i)
-                val name = f.optString("name")
-                val size = f.optString("size", "0").toLongOrNull() ?: 0L
-                if (name.endsWith(".mp3", ignoreCase = true) && size in 500_000L..18_000_000L) {
-                    mp3Name = name
-                    break
+            for (i in 0 until dataArray.length()) {
+                val track = dataArray.getJSONObject(i)
+                val id = track.optString("id")
+                val title = track.optString("title", "Untitled")
+                val artist = track.optJSONObject("user")?.optString("name", "Unknown Artist") ?: "Unknown Artist"
+                val duration = track.optInt("duration", 0)
+                val isStreamable = track.optBoolean("is_streamable", true)
+
+                if (id.isNotEmpty() && isStreamable && duration in 90..480 && id !in playedIds) {
+                    candidates.add(CandidateSong(id, title, artist, duration))
                 }
             }
 
-            if (mp3Name == null) {
+            if (candidates.isEmpty()) {
+                // Reset played history if all tracks in this slice were exhausted
+                playedIds.clear()
                 return@withContext Result.retry()
             }
 
-            setProgress(workDataOf("status" to "Downloading MP3: $title..."))
+            for (song in candidates.shuffled().take(5)) {
+                val displayTitle = "${song.title} — ${song.artist} ($chosenGenre)"
+                setProgress(workDataOf("status" to "Downloading: $displayTitle..."))
 
-            val downloadUrl = "https://archive.org/download/$identifier/${mp3Name.replace(" ", "%20")}"
-            val audioResp = client.newCall(Request.Builder().url(downloadUrl).build()).execute()
-            val bytes = audioResp.body?.bytes()
-                ?: return@withContext Result.failure(workDataOf("error" to "Audio stream interrupted"))
+                val streamUrl = "https://api.audius.co/v1/tracks/${song.id}/stream?app_name=WakeGauntlet"
+                val audioResp = client.newCall(Request.Builder().url(streamUrl).build()).execute()
+                if (!audioResp.isSuccessful) continue
 
-            val outFile = File(applicationContext.filesDir, "tonight_alarm.mp3")
-            outFile.writeBytes(bytes)
+                val bytes = audioResp.body?.bytes() ?: continue
+                if (bytes.size >= 800_000) {
+                    val outFile = File(applicationContext.filesDir, "tonight_alarm.mp3")
+                    outFile.writeBytes(bytes)
 
-            val sizeMb = String.format("%.2f MB", bytes.size / (1024.0 * 1024.0))
-            applicationContext.getSharedPreferences("wake_prefs", Context.MODE_PRIVATE)
-                .edit()
-                .putString("cached_track_title", title)
-                .putString("cached_track_size", sizeMb)
-                .putLong("cached_track_time", System.currentTimeMillis())
-                .apply()
+                    playedIds.add(song.id)
+                    if (playedIds.size > 300) {
+                        playedIds.remove(playedIds.first())
+                    }
 
-            Result.success(workDataOf("title" to title, "size" to sizeMb))
+                    val sizeMb = String.format("%.2f MB", bytes.size / (1024.0 * 1024.0))
+                    prefs.edit()
+                        .putString("cached_track_title", displayTitle)
+                        .putString("cached_track_size", sizeMb)
+                        .putLong("cached_track_time", System.currentTimeMillis())
+                        .putStringSet("played_audius_ids", playedIds)
+                        .apply()
+
+                    return@withContext Result.success(workDataOf("title" to displayTitle, "size" to sizeMb))
+                }
+            }
+
+            Result.retry()
         } catch (e: Exception) {
             Result.failure(workDataOf("error" to (e.localizedMessage ?: "Network error")))
         }

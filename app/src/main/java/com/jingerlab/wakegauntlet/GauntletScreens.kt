@@ -45,9 +45,38 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 @Composable
+fun TestModeExitHeader(onExitTest: (() -> Unit)?) {
+    if (onExitTest != null) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "TEST MODE",
+                color = Color(0xFFFF9800),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Button(
+                onClick = onExitTest,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text("✕ Exit Test", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
 fun Stage1FingerBallScreen(
     isPenaltyBeep: Boolean,
     resetCount: Int,
+    onExitTest: (() -> Unit)? = null,
     onCompleted: () -> Unit
 ) {
     var timeTick by remember { mutableFloatStateOf(0f) }
@@ -77,7 +106,8 @@ fun Stage1FingerBallScreen(
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.height(24.dp))
+        TestModeExitHeader(onExitTest)
+        Spacer(Modifier.height(8.dp))
         Text(
             text = if (isPenaltyBeep) "PENALTY BEEP! TRACE TRAIL TO SILENCE" else "STAGE 1: TRACE THE ORB & TRAIL",
             color = if (isPenaltyBeep) Color(0xFFFF4D4D) else Color(0xFF00E5FF),
@@ -187,6 +217,7 @@ fun Stage1FingerBallScreen(
 fun Stage2RoomLightScreen(
     lux: Float,
     frameLuma: Double,
+    onExitTest: (() -> Unit)? = null,
     onLightVerified: () -> Unit,
     onFailReset: () -> Unit
 ) {
@@ -213,33 +244,40 @@ fun Stage2RoomLightScreen(
             .fillMaxSize()
             .background(Color.White)
             .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "STAGE 2: TURN ON YOUR ROOM LIGHT",
-            color = Color.Black,
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = "Ambient Lux: ${lux.toInt()} / 140 lx  |  Camera Luma: ${frameLuma.toInt()} / 105",
-            color = Color.DarkGray,
-            fontSize = 15.sp
-        )
-        Spacer(Modifier.height(20.dp))
-        Text(
-            text = "Resetting to Stage 1 in ${secondsLeft}s if room remains dark.",
-            color = Color(0xFFD32F2F),
-            fontSize = 15.sp
-        )
+        TestModeExitHeader(onExitTest)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "STAGE 2: TURN ON YOUR ROOM LIGHT",
+                color = Color.Black,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Ambient Lux: ${lux.toInt()} / 140 lx  |  Camera Luma: ${frameLuma.toInt()} / 105",
+                color = Color.DarkGray,
+                fontSize = 15.sp
+            )
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = "Resetting to Stage 1 in ${secondsLeft}s if room remains dark.",
+                color = Color(0xFFD32F2F),
+                fontSize = 15.sp
+            )
+        }
     }
 }
 
 @Composable
 fun Stage3AFaceGazeScreen(
     telemetry: FaceTelemetry,
+    onExitTest: (() -> Unit)? = null,
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
@@ -301,7 +339,7 @@ fun Stage3AFaceGazeScreen(
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.height(16.dp))
+        TestModeExitHeader(onExitTest)
         Text("STAGE 3A: EYE-GAZE ALIGNMENT", color = Color(0xFF00E5FF), fontSize = 19.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
@@ -386,6 +424,7 @@ data class PoseChallenge(
 @Composable
 fun Stage3BHeadExercisesScreen(
     telemetry: FaceTelemetry,
+    onExitTest: (() -> Unit)? = null,
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
@@ -454,79 +493,82 @@ fun Stage3BHeadExercisesScreen(
             .fillMaxSize()
             .background(Color(0xFF101418))
             .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text(
-            text = "STAGE 3B: RANDOM POSE ${stepIndex + 1} OF ${challenges.size}",
-            color = Color(0xFF00E5FF),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(16.dp))
-
-        Box(
-            modifier = Modifier
-                .size(96.dp)
-                .background(
-                    if (thresholdReached) Color(0xFF00E676).copy(alpha = 0.2f) else Color(0xFF1E2630),
-                    CircleShape
-                )
-                .border(3.dp, if (thresholdReached) Color(0xFF00E676) else Color(0xFF00E5FF), CircleShape),
-            contentAlignment = Alignment.Center
+        TestModeExitHeader(onExitTest)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(currentChallenge.pose.arrow, fontSize = 42.sp, color = Color.White)
+            Text(
+                text = "STAGE 3B: RANDOM POSE ${stepIndex + 1} OF ${challenges.size}",
+                color = Color(0xFF00E5FF),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(16.dp))
+
+            Box(
+                modifier = Modifier
+                    .size(96.dp)
+                    .background(
+                        if (thresholdReached) Color(0xFF00E676).copy(alpha = 0.2f) else Color(0xFF1E2630),
+                        CircleShape
+                    )
+                    .border(3.dp, if (thresholdReached) Color(0xFF00E676) else Color(0xFF00E5FF), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(currentChallenge.pose.arrow, fontSize = 42.sp, color = Color.White)
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text(currentChallenge.pose.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "${currentChallenge.pose.hint} (Hold ${String.format("%.1f", currentChallenge.holdTicksRequired / 10.0)}s)",
+                color = Color.LightGray,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(24.dp))
+
+            Text(
+                text = "1. Angle Reach: ${(angleProgress * 100).toInt()}%",
+                color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40),
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { angleProgress },
+                modifier = Modifier.fillMaxWidth().height(14.dp),
+                color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40)
+            )
+
+            Spacer(Modifier.height(20.dp))
+            Text("2. Hold Timer: ${(holdPct * 100).toInt()}%", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { holdPct },
+                modifier = Modifier.fillMaxWidth().height(14.dp),
+                color = Color(0xFF00E5FF)
+            )
+
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = "Face: ${if (telemetry.faceDetected) "OK" else "NOT FOUND"}  |  Eyes: ${if (telemetry.eyesOpen) "OPEN" else "CLOSED"}",
+                color = if (telemetry.eyesOpen) Color(0xFF00E676) else Color(0xFFFF5252),
+                fontWeight = FontWeight.Bold
+            )
         }
-
-        Spacer(Modifier.height(16.dp))
-        Text(currentChallenge.pose.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "${currentChallenge.pose.hint} (Hold ${String.format("%.1f", currentChallenge.holdTicksRequired / 10.0)}s)",
-            color = Color.LightGray,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(24.dp))
-
-        Text(
-            text = "1. Angle Reach: ${(angleProgress * 100).toInt()}%",
-            color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40),
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { angleProgress },
-            modifier = Modifier.fillMaxWidth().height(14.dp),
-            color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40)
-        )
-
-        Spacer(Modifier.height(20.dp))
-        Text("2. Hold Timer: ${(holdPct * 100).toInt()}%", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        LinearProgressIndicator(
-            progress = { holdPct },
-            modifier = Modifier.fillMaxWidth().height(14.dp),
-            color = Color(0xFF00E5FF)
-        )
-
-        Spacer(Modifier.height(24.dp))
-        Text(
-            text = "Face: ${if (telemetry.faceDetected) "OK" else "NOT FOUND"}  |  Eyes: ${if (telemetry.eyesOpen) "OPEN" else "CLOSED"}",
-            color = if (telemetry.eyesOpen) Color(0xFF00E676) else Color(0xFFFF5252),
-            fontWeight = FontWeight.Bold
-        )
     }
 }
 
-/**
- * STAGE 4: Alternates strictly between Chess and 21x21 Labyrinth Maze
- * (and includes a mode-switch button if you want to play Chess right away).
- */
 @Composable
 fun Stage4PuzzleOrMazeScreen(
     telemetry: FaceTelemetry,
     lux: Float,
+    onExitTest: (() -> Unit)? = null,
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
@@ -534,7 +576,6 @@ fun Stage4PuzzleOrMazeScreen(
     val latestTelemetry by rememberUpdatedState(telemetry)
     val latestLux by rememberUpdatedState(lux)
 
-    // Strictly alternate Chess and Maze across sessions so you never get stuck on one repeatedly
     var useChess by remember {
         val prefs = context.getSharedPreferences("wake_prefs", android.content.Context.MODE_PRIVATE)
         val lastWasChess = prefs.getBoolean("last_stage4_chess", false)
@@ -579,6 +620,7 @@ fun Stage4PuzzleOrMazeScreen(
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        TestModeExitHeader(onExitTest)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1062,10 +1104,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
     }
 }
 
-/**
- * 21x21 Labyrinth Maze (10x10 walkable rooms with winding corridors & dead ends)
- * Supports both direct swipe gestures on the maze and D-pad buttons.
- */
 @Composable
 fun InteractiveMazeGame(
     onUserAction: () -> Unit,
@@ -1150,19 +1188,16 @@ fun InteractiveMazeGame(
                     }
                 }
             }
-            // Start marker
             drawRect(
                 color = Color(0xFF00E5FF).copy(alpha = 0.25f),
                 topLeft = Offset(1 * cellW + 2f, 1 * cellH + 2f),
                 size = Size(cellW - 4f, cellH - 4f)
             )
-            // Goal marker
             drawRect(
                 color = Color(0xFF00E676),
                 topLeft = Offset(goalPos.second * cellW + 2f, goalPos.first * cellH + 2f),
                 size = Size(cellW - 4f, cellH - 4f)
             )
-            // Player orb
             drawCircle(
                 color = Color(0xFF00E5FF),
                 radius = cellW * 0.40f,
@@ -1188,15 +1223,11 @@ fun InteractiveMazeGame(
     }
 }
 
-/**
- * STAGE 5: 10-Question Challenge with Hints.
- * Fixed false resets: looking down at options no longer trips eye-closure;
- * only turning off the room light or walking away from the phone for >15s triggers a reset.
- */
 @Composable
 fun Stage5CognitiveSprintScreen(
     telemetry: FaceTelemetry,
     lux: Float,
+    onExitTest: (() -> Unit)? = null,
     onSprintComplete: () -> Unit,
     onFailReset: () -> Unit
 ) {
@@ -1226,14 +1257,12 @@ fun Stage5CognitiveSprintScreen(
                 roomDarkSeconds = 0
             }
 
-            // Only track complete absence of face (not downward eye gaze while reading)
             if (!latestTelemetry.faceDetected) {
                 noFaceSeconds += 1
             } else {
                 noFaceSeconds = 0
             }
 
-            // Reset only if room light turned off >8s, walked away >18s, or completely idle >75s
             if (idleSeconds > 75 || roomDarkSeconds > 8 || noFaceSeconds > 18) {
                 onFailReset()
                 return@LaunchedEffect
@@ -1253,6 +1282,7 @@ fun Stage5CognitiveSprintScreen(
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
+            TestModeExitHeader(onExitTest)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
                     text = "QUESTION ${answeredCount + 1} / $targetQuestions",
