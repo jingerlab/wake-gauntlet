@@ -22,7 +22,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -501,7 +500,7 @@ fun FrontCameraBinder(onTelemetry: (FaceTelemetry) -> Unit) {
                         .build()
                         .also {
                             it.setAnalyzer(
-                                Executors.newSingleThreadThreadExecutor(),
+                                Executors.newSingleThreadExecutor(),
                                 FaceGauntletAnalyzer(onTelemetry)
                             )
                         }
