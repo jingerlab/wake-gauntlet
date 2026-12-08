@@ -73,9 +73,68 @@ fun TestModeExitHeader(onExitTest: (() -> Unit)?) {
 }
 
 @Composable
+fun SnoozingScreen(
+    snoozeEndsAtMillis: Long,
+    snoozesUsed: Int,
+    maxSnoozes: Int,
+    nextQuizCount: Int,
+    onExitTest: (() -> Unit)? = null
+) {
+    var secondsLeft by remember { mutableIntStateOf(240) }
+
+    LaunchedEffect(snoozeEndsAtMillis) {
+        while (true) {
+            val diff = ((snoozeEndsAtMillis - System.currentTimeMillis()) / 1000L).toInt()
+            secondsLeft = diff.coerceAtLeast(0)
+            delay(500L)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0A0A0A))
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        TestModeExitHeader(onExitTest)
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("SNOOZING", color = Color(0xFFFFAB40), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "%02d:%02d".format(secondsLeft / 60, secondsLeft % 60),
+                color = Color.White,
+                fontSize = 60.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Snoozes used: $snoozesUsed / $maxSnoozes",
+                color = Color.LightGray,
+                fontSize = 15.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Stage 5 Quiz requirement is now $nextQuizCount questions.",
+                color = Color(0xFFFF5252),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
 fun Stage1FingerBallScreen(
     isPenaltyBeep: Boolean,
     resetCount: Int,
+    snoozesRemaining: Int = 0,
+    snoozePenaltyQs: Int = 3,
+    onSnooze: () -> Unit = {},
     onExitTest: (() -> Unit)? = null,
     onCompleted: () -> Unit
 ) {
@@ -107,7 +166,7 @@ fun Stage1FingerBallScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         TestModeExitHeader(onExitTest)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
             text = if (isPenaltyBeep) "PENALTY BEEP! TRACE TRAIL TO SILENCE" else "STAGE 1: TRACE THE ORB & TRAIL",
             color = if (isPenaltyBeep) Color(0xFFFF4D4D) else Color(0xFF00E5FF),
@@ -129,11 +188,12 @@ fun Stage1FingerBallScreen(
                 .height(8.dp),
             color = Color(0xFF00E5FF)
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(10.dp))
 
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { offset ->
@@ -207,6 +267,21 @@ fun Stage1FingerBallScreen(
                     color = if (onOrbOrTrail) Color(0xFF00E676) else Color(0xFF00E5FF),
                     radius = 52f,
                     center = ballCenter
+                )
+            }
+        }
+
+        if (snoozesRemaining > 0 && !isPenaltyBeep) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onSnooze,
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) {
+                Text(
+                    text = "Snooze 4 min (+$snoozePenaltyQs Quiz Qs) • $snoozesRemaining left",
+                    color = Color(0xFFFFAB40),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         }
@@ -1227,6 +1302,7 @@ fun InteractiveMazeGame(
 fun Stage5CognitiveSprintScreen(
     telemetry: FaceTelemetry,
     lux: Float,
+    targetQuestions: Int = 10,
     onExitTest: (() -> Unit)? = null,
     onSprintComplete: () -> Unit,
     onFailReset: () -> Unit
@@ -1234,7 +1310,6 @@ fun Stage5CognitiveSprintScreen(
     val latestTelemetry by rememberUpdatedState(telemetry)
     val latestLux by rememberUpdatedState(lux)
 
-    val targetQuestions = 10
     var currentQ by remember { mutableStateOf(GauntletQuestionBank.nextQuestion()) }
     var showHint by remember { mutableStateOf(false) }
     var feedbackBanner by remember { mutableStateOf<String?>(null) }
@@ -1245,7 +1320,9 @@ fun Stage5CognitiveSprintScreen(
     var roomDarkSeconds by remember { mutableIntStateOf(0) }
     var noFaceSeconds by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    val minPassScore = ((targetQuestions * 0.6).toInt()).coerceAtLeast(6)
+
+    LaunchedEffect(targetQuestions) {
         while (answeredCount < targetQuestions) {
             delay(1000L)
             idleSeconds += 1
@@ -1318,7 +1395,7 @@ fun Stage5CognitiveSprintScreen(
                 )
             } else {
                 Text(
-                    text = "Take your time • Use Hint if stuck • Need 6/10 to pass",
+                    text = "Take your time • Use Hint if stuck • Need $minPassScore/$targetQuestions to pass",
                     color = Color.Gray,
                     fontSize = 12.sp
                 )
@@ -1402,7 +1479,7 @@ fun Stage5CognitiveSprintScreen(
                         }
 
                         if (answeredCount >= targetQuestions) {
-                            if (correctCount >= 6) {
+                            if (correctCount >= minPassScore) {
                                 onSprintComplete()
                             } else {
                                 onFailReset()

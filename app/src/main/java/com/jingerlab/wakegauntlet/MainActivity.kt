@@ -7,10 +7,12 @@ import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -75,15 +77,20 @@ object AlarmStorage {
                     minute = obj.getInt("minute"),
                     enabled = obj.getBoolean("enabled")
                 )
-            }.sortedWith(compareBy({ it.hour }, { it.minute }))
+            }
+                .distinctBy { it.hour to it.minute }
+                .sortedWith(compareBy({ it.hour }, { it.minute }))
         } catch (_: Exception) {
             emptyList()
         }
     }
 
     fun saveAlarms(context: Context, alarms: List<AlarmItem>) {
+        val deduped = alarms
+            .distinctBy { it.hour to it.minute }
+            .sortedWith(compareBy({ it.hour }, { it.minute }))
         val arr = JSONArray()
-        alarms.forEach { a ->
+        deduped.forEach { a ->
             arr.put(
                 JSONObject().apply {
                     put("id", a.id)
@@ -190,6 +197,8 @@ class MainActivity : ComponentActivity() {
                 val penaltyBeep by AlarmForegroundService.penaltyBeepActive.collectAsState()
                 val resetCount by AlarmForegroundService.resetCount.collectAsState()
                 val isTestMode by AlarmForegroundService.isTestMode.collectAsState()
+                val snoozesUsed by AlarmForegroundService.snoozesUsed.collectAsState()
+                val snoozeEndsAt by AlarmForegroundService.snoozeEndsAtMillis.collectAsState()
                 val lux by (lightMonitor?.currentLux ?: kotlinx.coroutines.flow.MutableStateFlow(0f)).collectAsState()
                 var telemetry by remember { mutableStateOf(FaceTelemetry()) }
 
@@ -213,8 +222,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                DisposableEffect(stage) {
-                    if (stage != GauntletStage.IDLE && stage != GauntletStage.COMPLETED) {
+                val isActiveGauntlet = stage != GauntletStage.IDLE &&
+                    stage != GauntletStage.COMPLETED &&
+                    stage != GauntletStage.SNOOZING
+
+                DisposableEffect(isActiveGauntlet) {
+                    if (isActiveGauntlet) {
                         lightMonitor?.start()
                         val lp = window.attributes
                         lp.screenBrightness = 1.0f
@@ -225,20 +238,22 @@ class MainActivity : ComponentActivity() {
                     onDispose { lightMonitor?.stop() }
                 }
 
-                // Back button exits only if in Test Mode; strictly blocked during real alarms
                 BackHandler(enabled = stage != GauntletStage.IDLE && stage != GauntletStage.COMPLETED) {
                     if (isTestMode) {
                         sendServiceAction(AlarmForegroundService.ACTION_EXIT_TEST)
                     }
                 }
 
-                if (stage != GauntletStage.IDLE && stage != GauntletStage.COMPLETED) {
+                if (isActiveGauntlet) {
                     FrontCameraBinder { telemetry = it }
                 }
 
                 val onExitTestCallback: (() -> Unit)? = if (isTestMode) {
                     { sendServiceAction(AlarmForegroundService.ACTION_EXIT_TEST) }
                 } else null
+
+                val requiredQuestions = AlarmForegroundService.BASE_QUIZ_QUESTIONS +
+                    (snoozesUsed * AlarmForegroundService.SNOOZE_QUESTION_PENALTY)
 
                 when (stage) {
                     GauntletStage.IDLE, GauntletStage.COMPLETED -> {
@@ -255,10 +270,22 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
+                    GauntletStage.SNOOZING -> {
+                        SnoozingScreen(
+                            snoozeEndsAtMillis = snoozeEndsAt,
+                            snoozesUsed = snoozesUsed,
+                            maxSnoozes = AlarmForegroundService.MAX_SNOOZES,
+                            nextQuizCount = requiredQuestions,
+                            onExitTest = onExitTestCallback
+                        )
+                    }
                     GauntletStage.STAGE_1_FINGER_BALL -> {
                         Stage1FingerBallScreen(
                             isPenaltyBeep = penaltyBeep,
                             resetCount = resetCount,
+                            snoozesRemaining = (AlarmForegroundService.MAX_SNOOZES - snoozesUsed).coerceAtLeast(0),
+                            snoozePenaltyQs = AlarmForegroundService.SNOOZE_QUESTION_PENALTY,
+                            onSnooze = { sendServiceAction(AlarmForegroundService.ACTION_SNOOZE) },
                             onExitTest = onExitTestCallback,
                             onCompleted = { sendServiceAction(AlarmForegroundService.ACTION_SILENCE_FOR_GAUNTLET) }
                         )
@@ -301,6 +328,7 @@ class MainActivity : ComponentActivity() {
                         Stage5CognitiveSprintScreen(
                             telemetry = telemetry,
                             lux = lux,
+                            targetQuestions = requiredQuestions,
                             onExitTest = onExitTestCallback,
                             onSprintComplete = { sendServiceAction(AlarmForegroundService.ACTION_DISMISS_COMPLETE) },
                             onFailReset = { sendServiceAction(AlarmForegroundService.ACTION_FAIL_AND_RESET) }
@@ -309,6 +337,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (AlarmForegroundService.isAudioRinging.value) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN,
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                    val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+                    audioManager.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun installCrashHandler() {
@@ -458,10 +502,12 @@ fun HomeDashboardScreen(
     }
 
     fun updateAlarms(updated: List<AlarmItem>) {
-        val sorted = updated.sortedWith(compareBy({ it.hour }, { it.minute }))
-        alarms = sorted
-        AlarmStorage.saveAlarms(context, sorted)
-        AlarmStorage.syncAllAlarms(context, sorted)
+        val cleaned = updated
+            .distinctBy { it.hour to it.minute }
+            .sortedWith(compareBy({ it.hour }, { it.minute }))
+        alarms = cleaned
+        AlarmStorage.saveAlarms(context, cleaned)
+        AlarmStorage.syncAllAlarms(context, cleaned)
     }
 
     Column(
@@ -489,12 +535,20 @@ fun HomeDashboardScreen(
             Spacer(Modifier.height(12.dp))
         }
 
+        // Prevents duplicate HH:MM alarms: re-enables existing time if already present
         Button(
             onClick = {
                 val now = Calendar.getInstance()
                 TimePickerDialog(context, { _, h, m ->
-                    val newId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
-                    updateAlarms(alarms + AlarmItem(id = newId, hour = h, minute = m, enabled = true))
+                    val existing = alarms.find { it.hour == h && it.minute == m }
+                    if (existing != null) {
+                        updateAlarms(alarms.map {
+                            if (it.id == existing.id) it.copy(enabled = true) else it
+                        })
+                    } else {
+                        val newId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+                        updateAlarms(alarms + AlarmItem(id = newId, hour = h, minute = m, enabled = true))
+                    }
                 }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), true).show()
             },
             modifier = Modifier.fillMaxWidth().height(52.dp)
@@ -600,7 +654,6 @@ fun HomeDashboardScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Live Track Cache Status + Preview Player Card
         Surface(
             color = Color(0xFF151920),
             shape = RoundedCornerShape(12.dp),
