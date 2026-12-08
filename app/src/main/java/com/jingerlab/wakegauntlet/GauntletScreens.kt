@@ -12,8 +12,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -234,10 +236,6 @@ fun Stage2RoomLightScreen(
     }
 }
 
-/**
- * STAGE 3A: Separate Face & Gaze Lock with real-time visual crosshair feedback
- * using rememberUpdatedState so the loop always reads live camera telemetry.
- */
 @Composable
 fun Stage3AFaceGazeScreen(
     telemetry: FaceTelemetry,
@@ -249,7 +247,7 @@ fun Stage3AFaceGazeScreen(
     var holdTicks by remember { mutableIntStateOf(0) }
     var closedEyeStreak by remember { mutableIntStateOf(0) }
     var passedTriggered by remember { mutableStateOf(false) }
-    val requiredTicks = 30 // 3.0 seconds on target
+    val requiredTicks = 30
 
     val userNormX = (-telemetry.yawY / 20f).coerceIn(-1f, 1f)
     val userNormY = (-telemetry.pitchX / 16f).coerceIn(-1f, 1f)
@@ -370,15 +368,23 @@ fun Stage3AFaceGazeScreen(
     }
 }
 
-enum class HeadExercise(val title: String, val hint: String) {
-    LOOK_LEFT("Turn Head LEFT", "Turn toward your left shoulder until bar fills"),
-    LOOK_RIGHT("Turn Head RIGHT", "Turn toward your right shoulder until bar fills"),
-    TILT_UP("Look UP", "Lift chin upward until bar fills"),
-    TILT_DOWN("Look DOWN", "Lower chin downward until bar fills")
+enum class HeadPoseType(val arrow: String, val title: String, val hint: String) {
+    LOOK_LEFT("◀", "Turn Head LEFT", "Rotate chin toward your left shoulder"),
+    LOOK_RIGHT("▶", "Turn Head RIGHT", "Rotate chin toward your right shoulder"),
+    TILT_UP("▲", "Look UP", "Lift chin upward toward ceiling"),
+    TILT_DOWN("▼", "Look DOWN", "Lower chin downward toward chest"),
+    ROLL_LEFT("↺", "Tilt Ear LEFT", "Tilt left ear toward left shoulder"),
+    ROLL_RIGHT("↻", "Tilt Ear RIGHT", "Tilt right ear toward right shoulder")
 }
 
+data class PoseChallenge(
+    val pose: HeadPoseType,
+    val holdTicksRequired: Int
+)
+
 /**
- * STAGE 3B: Separate Head Exercises with live angle meter & clear hold gauge.
+ * STAGE 3B: Randomized 3-pose sequence from 6 dynamic movements with varied hold durations
+ * and live radial/linear feedback so every morning feels different.
  */
 @Composable
 fun Stage3BHeadExercisesScreen(
@@ -387,22 +393,27 @@ fun Stage3BHeadExercisesScreen(
     onFailReset: () -> Unit
 ) {
     val latestTelemetry by rememberUpdatedState(telemetry)
-    val exercises = remember { HeadExercise.entries.shuffled().take(2) }
+    val challenges = remember {
+        HeadPoseType.entries.shuffled().take(3).map { pose ->
+            PoseChallenge(pose = pose, holdTicksRequired = Random.nextInt(14, 24)) // 1.4s to 2.3s varied
+        }
+    }
     var stepIndex by remember { mutableIntStateOf(0) }
     var holdTicks by remember { mutableIntStateOf(0) }
     var closedEyeStreak by remember { mutableIntStateOf(0) }
     var passedTriggered by remember { mutableStateOf(false) }
-    val requiredHoldTicks = 15
 
-    fun computeAngleProgress(ex: HeadExercise, t: FaceTelemetry): Float = when (ex) {
-        HeadExercise.LOOK_LEFT -> (t.yawY / 18f).coerceIn(0f, 1f)
-        HeadExercise.LOOK_RIGHT -> (-t.yawY / 18f).coerceIn(0f, 1f)
-        HeadExercise.TILT_UP -> (t.pitchX / 13f).coerceIn(0f, 1f)
-        HeadExercise.TILT_DOWN -> (-t.pitchX / 11f).coerceIn(0f, 1f)
+    fun computeAngleProgress(pose: HeadPoseType, t: FaceTelemetry): Float = when (pose) {
+        HeadPoseType.LOOK_LEFT -> (t.yawY / 17f).coerceIn(0f, 1f)
+        HeadPoseType.LOOK_RIGHT -> (-t.yawY / 17f).coerceIn(0f, 1f)
+        HeadPoseType.TILT_UP -> (t.pitchX / 12f).coerceIn(0f, 1f)
+        HeadPoseType.TILT_DOWN -> (-t.pitchX / 10f).coerceIn(0f, 1f)
+        HeadPoseType.ROLL_LEFT -> (-t.rollZ / 15f).coerceIn(0f, 1f)
+        HeadPoseType.ROLL_RIGHT -> (t.rollZ / 15f).coerceIn(0f, 1f)
     }
 
-    val currentEx = exercises[stepIndex]
-    val angleProgress = computeAngleProgress(currentEx, telemetry)
+    val currentChallenge = challenges[stepIndex]
+    val angleProgress = computeAngleProgress(currentChallenge.pose, telemetry)
     val thresholdReached = telemetry.faceDetected && telemetry.eyesOpen && angleProgress >= 1.0f
 
     LaunchedEffect(Unit) {
@@ -419,14 +430,14 @@ fun Stage3BHeadExercisesScreen(
                 closedEyeStreak = 0
             }
 
-            val activeEx = exercises[stepIndex]
-            val liveReached = computeAngleProgress(activeEx, live) >= 1.0f
+            val active = challenges[stepIndex]
+            val liveReached = computeAngleProgress(active.pose, live) >= 1.0f
 
             if (liveReached) {
                 holdTicks += 1
-                if (holdTicks >= requiredHoldTicks) {
+                if (holdTicks >= active.holdTicksRequired) {
                     holdTicks = 0
-                    if (stepIndex + 1 >= exercises.size) {
+                    if (stepIndex + 1 >= challenges.size) {
                         passedTriggered = true
                         onPassed()
                     } else {
@@ -439,6 +450,8 @@ fun Stage3BHeadExercisesScreen(
         }
     }
 
+    val holdPct = (holdTicks.toFloat() / currentChallenge.holdTicksRequired).coerceIn(0f, 1f)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -447,14 +460,43 @@ fun Stage3BHeadExercisesScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Text("STAGE 3B: HEAD EXERCISE ${stepIndex + 1} OF ${exercises.size}", color = Color(0xFF00E5FF), fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
-        Text(currentEx.title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(currentEx.hint, color = Color.LightGray, fontSize = 14.sp, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(28.dp))
+        Text(
+            text = "STAGE 3B: RANDOM POSE ${stepIndex + 1} OF ${challenges.size}",
+            color = Color(0xFF00E5FF),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(16.dp))
 
-        Text("1. Angle Reach: ${(angleProgress * 100).toInt()}%", color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40), fontWeight = FontWeight.Bold)
+        Box(
+            modifier = Modifier
+                .size(96.dp)
+                .background(
+                    if (thresholdReached) Color(0xFF00E676).copy(alpha = 0.2f) else Color(0xFF1E2630),
+                    CircleShape
+                )
+                .border(3.dp, if (thresholdReached) Color(0xFF00E676) else Color(0xFF00E5FF), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(currentChallenge.pose.arrow, fontSize = 42.sp, color = Color.White)
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text(currentChallenge.pose.title, color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${currentChallenge.pose.hint} (Hold ${String.format("%.1f", currentChallenge.holdTicksRequired / 10.0)}s)",
+            color = Color.LightGray,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(24.dp))
+
+        Text(
+            text = "1. Angle Reach: ${(angleProgress * 100).toInt()}%",
+            color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40),
+            fontWeight = FontWeight.Bold
+        )
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
             progress = { angleProgress },
@@ -462,9 +504,8 @@ fun Stage3BHeadExercisesScreen(
             color = if (thresholdReached) Color(0xFF00E676) else Color(0xFFFFAB40)
         )
 
-        Spacer(Modifier.height(24.dp))
-        val holdPct = (holdTicks.toFloat() / requiredHoldTicks).coerceIn(0f, 1f)
-        Text("2. Hold Confirmation: ${(holdPct * 100).toInt()}%", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(20.dp))
+        Text("2. Hold Timer: ${(holdPct * 100).toInt()}%", color = Color(0xFF00E5FF), fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
             progress = { holdPct },
@@ -472,7 +513,7 @@ fun Stage3BHeadExercisesScreen(
             color = Color(0xFF00E5FF)
         )
 
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(24.dp))
         Text(
             text = "Face: ${if (telemetry.faceDetected) "OK" else "NOT FOUND"}  |  Eyes: ${if (telemetry.eyesOpen) "OPEN" else "CLOSED"}",
             color = if (telemetry.eyesOpen) Color(0xFF00E676) else Color(0xFFFF5252),
@@ -481,9 +522,6 @@ fun Stage3BHeadExercisesScreen(
     }
 }
 
-/**
- * STAGE 4: 2-Minute Chess Tactics OR Maze Exit Challenge (50/50 random selection).
- */
 @Composable
 fun Stage4PuzzleOrMazeScreen(
     telemetry: FaceTelemetry,
@@ -504,16 +542,14 @@ fun Stage4PuzzleOrMazeScreen(
             delay(1000L)
             remainingSeconds -= 1
 
-            val live = liveTelemetryCheck(latestTelemetry, latestLux)
             val idleSec = (System.currentTimeMillis() - lastActivityTimeMs) / 1000L
-
-            if (live) {
+            if (liveTelemetryCheck(latestTelemetry, latestLux)) {
                 darkOrEyesClosedTicks += 1
             } else {
                 darkOrEyesClosedTicks = 0
             }
 
-            if (idleSec > 25L || darkOrEyesClosedTicks > 8) {
+            if (idleSec > 30L || darkOrEyesClosedTicks > 8) {
                 onFailReset()
                 return@LaunchedEffect
             }
@@ -547,11 +583,11 @@ fun Stage4PuzzleOrMazeScreen(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (useChess) "Play actively (White). Win or lose—just keep thinking!" else "Reach the GREEN exit square to advance!",
+            text = if (useChess) "Full rules active (promotion, castling, en passant, check)." else "Reach the GREEN exit square to advance!",
             color = Color.LightGray,
             fontSize = 13.sp
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         if (useChess) {
             InteractiveChessBoard(
@@ -577,39 +613,49 @@ private fun liveTelemetryCheck(telemetry: FaceTelemetry, lux: Float): Boolean {
     return roomDark || eyesClosed
 }
 
+/**
+ * Full-Rule Interactive Chess Engine:
+ * - Pawn promotion on rank 0 (with UI picker for White: Q, R, B, N) and rank 7 (auto-Queen for Black)
+ * - En passant captures
+ * - Kingside & Queenside castling (verifying empty path and non-attacked transit squares)
+ * - Strict legal move filtering (cannot leave own King in check) + Checkmate & Stalemate detection
+ */
 @Composable
 fun InteractiveChessBoard(onUserAction: () -> Unit) {
     val presets = remember {
         listOf(
+            // Standard opening / middlegame with castling & promotion potential
             listOf(
-                "r.b.k..r",
-                "ppqp.ppp",
-                "..n..n..",
-                "....p...",
-                "..B.P...",
-                "..N..N..",
-                "PPP..PPP",
-                "R..Q.RK."
+                "r3k2r",
+                "pppq1ppp",
+                "2npbn2",
+                "4p3",
+                "2B1P3",
+                "2NP1N2",
+                "PPP2PPP",
+                "R3K2R"
             ),
+            // Advanced passed-pawn promotion endgame
             listOf(
-                "r...k..r",
-                "ppp..ppp",
-                "..n.b...",
-                "...qp...",
-                "...P....",
-                "..P..N..",
-                "PP..QPPP",
-                "R.B..RK."
+                "4k3",
+                "1P3pp1",
+                "8",
+                "4N3",
+                "8",
+                "5P2",
+                "P5PP",
+                "R3K2R"
             ),
+            // Tactical middlegame
             listOf(
-                "....k...",
-                "pp....pp",
-                "..r.....",
-                "....N...",
-                "...P....",
-                ".....P..",
-                "PP....PP",
-                "...R..K."
+                "r1bqk2r",
+                "pppp1ppp",
+                "2n2n2",
+                "4p3",
+                "2B1P3",
+                "5N2",
+                "PPPP1PPP",
+                "RNBQK2R"
             )
         )
     }
@@ -620,13 +666,32 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
     }
     var selected by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var validTargets by remember { mutableStateOf<Set<Pair<Int, Int>>>(emptySet()) }
-    var statusText by remember { mutableStateOf("Your turn (White) — Tap a White piece") }
+    var statusText by remember { mutableStateOf("Your turn (White) — Tap a piece") }
     var moveCounter by remember { mutableIntStateOf(0) }
+
+    // Special state tracking for full rules
+    var enPassantTarget by remember(presetIdx) { mutableStateOf<Pair<Int, Int>?>(null) }
+    var whiteKingMoved by remember(presetIdx) { mutableStateOf(false) }
+    var blackKingMoved by remember(presetIdx) { mutableStateOf(false) }
+    var whiteRookAMoved by remember(presetIdx) { mutableStateOf(false) }
+    var whiteRookHMoved by remember(presetIdx) { mutableStateOf(false) }
+    var blackRookAMoved by remember(presetIdx) { mutableStateOf(false) }
+    var blackRookHMoved by remember(presetIdx) { mutableStateOf(false) }
+
+    // Pending White pawn promotion destination
+    var pendingPromotionSq by remember(presetIdx) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun isWhite(c: Char) = c in 'A'..'Z'
     fun isBlack(c: Char) = c in 'a'..'z'
+    fun cloneBoard(b: Array<CharArray>) = Array(8) { r -> b[r].clone() }
 
-    fun computeMoves(b: Array<CharArray>, r: Int, c: Int): Set<Pair<Int, Int>> {
+    fun pseudoMoves(
+        b: Array<CharArray>,
+        r: Int,
+        c: Int,
+        epTarget: Pair<Int, Int>?,
+        includeCastling: Boolean
+    ): Set<Pair<Int, Int>> {
         val piece = b[r][c]
         if (piece == '.') return emptySet()
         val white = isWhite(piece)
@@ -669,10 +734,14 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                 for (dc in listOf(-1, 1)) {
                     val nr = r + dir
                     val nc = c + dc
-                    if (nr in 0..7 && nc in 0..7 && b[nr][nc] != '.' &&
-                        ((white && isBlack(b[nr][nc])) || (!white && isWhite(b[nr][nc])))
-                    ) {
-                        moves.add(nr to nc)
+                    if (nr in 0..7 && nc in 0..7) {
+                        val target = b[nr][nc]
+                        if (target != '.' && ((white && isBlack(target)) || (!white && isWhite(target)))) {
+                            moves.add(nr to nc)
+                        }
+                        if (epTarget == (nr to nc)) {
+                            moves.add(nr to nc)
+                        }
                     }
                 }
             }
@@ -687,9 +756,112 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                 for (dr in -1..1) for (dc in -1..1) {
                     if ((dr != 0 || dc != 0) && canLand(r + dr, c + dc)) moves.add((r + dr) to (c + dc))
                 }
+                if (includeCastling) {
+                    if (white && r == 7 && c == 4 && !whiteKingMoved) {
+                        if (!whiteRookHMoved && b[7][7] == 'R' && b[7][5] == '.' && b[7][6] == '.') {
+                            moves.add(7 to 6)
+                        }
+                        if (!whiteRookAMoved && b[7][0] == 'R' && b[7][1] == '.' && b[7][2] == '.' && b[7][3] == '.') {
+                            moves.add(7 to 2)
+                        }
+                    } else if (!white && r == 0 && c == 4 && !blackKingMoved) {
+                        if (!blackRookHMoved && b[0][7] == 'r' && b[0][5] == '.' && b[0][6] == '.') {
+                            moves.add(0 to 6)
+                        }
+                        if (!blackRookAMoved && b[0][0] == 'r' && b[0][1] == '.' && b[0][2] == '.' && b[0][3] == '.') {
+                            moves.add(0 to 2)
+                        }
+                    }
+                }
             }
         }
         return moves
+    }
+
+    fun isSquareAttacked(b: Array<CharArray>, sqR: Int, sqC: Int, byWhite: Boolean): Boolean {
+        for (r in 0..7) for (c in 0..7) {
+            val p = b[r][c]
+            if (p != '.' && isWhite(p) == byWhite) {
+                if ((sqR to sqC) in pseudoMoves(b, r, c, null, includeCastling = false)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun isKingInCheck(b: Array<CharArray>, whiteKing: Boolean): Boolean {
+        val targetKing = if (whiteKing) 'K' else 'k'
+        for (r in 0..7) for (c in 0..7) {
+            if (b[r][c] == targetKing) {
+                return isSquareAttacked(b, r, c, byWhite = !whiteKing)
+            }
+        }
+        return false
+    }
+
+    fun simulateMove(
+        b: Array<CharArray>,
+        from: Pair<Int, Int>,
+        to: Pair<Int, Int>,
+        epTarget: Pair<Int, Int>?
+    ): Array<CharArray> {
+        val next = cloneBoard(b)
+        val (sr, sc) = from
+        val (dr, dc) = to
+        val piece = next[sr][sc]
+
+        // En passant capture removes the pawn behind target square
+        if (piece.uppercaseChar() == 'P' && to == epTarget && sc != dc && next[dr][dc] == '.') {
+            next[sr][dc] = '.'
+        }
+
+        // Castling moves the corresponding rook
+        if (piece.uppercaseChar() == 'K' && abs(dc - sc) == 2) {
+            if (dc == 6) {
+                next[sr][5] = next[sr][7]
+                next[sr][7] = '.'
+            } else if (dc == 2) {
+                next[sr][3] = next[sr][0]
+                next[sr][0] = '.'
+            }
+        }
+
+        next[dr][dc] = piece
+        next[sr][sc] = '.'
+
+        // Auto-promote Black pawns on rank 7 (White promotion handled via chooser)
+        if (piece == 'p' && dr == 7) {
+            next[dr][dc] = 'q'
+        }
+        return next
+    }
+
+    fun legalMovesFor(b: Array<CharArray>, r: Int, c: Int): Set<Pair<Int, Int>> {
+        val piece = b[r][c]
+        if (piece == '.') return emptySet()
+        val white = isWhite(piece)
+        val candidates = pseudoMoves(b, r, c, enPassantTarget, includeCastling = true)
+        return candidates.filter { dest ->
+            // Prevent castling out of, through, or into check
+            if (piece.uppercaseChar() == 'K' && abs(dest.second - c) == 2) {
+                if (isKingInCheck(b, white)) return@filter false
+                val transitCol = (c + dest.second) / 2
+                if (isSquareAttacked(b, r, transitCol, byWhite = !white)) return@filter false
+            }
+            val simulated = simulateMove(b, r to c, dest, enPassantTarget)
+            !isKingInCheck(simulated, white)
+        }.toSet()
+    }
+
+    fun hasAnyLegalMoves(b: Array<CharArray>, forWhite: Boolean): Boolean {
+        for (r in 0..7) for (c in 0..7) {
+            val p = b[r][c]
+            if (p != '.' && isWhite(p) == forWhite && legalMovesFor(b, r, c).isNotEmpty()) {
+                return true
+            }
+        }
+        return false
     }
 
     fun pieceSymbol(c: Char): String = when (c) {
@@ -698,44 +870,98 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         else -> ""
     }
 
+    // Black AI response
     LaunchedEffect(moveCounter) {
         if (moveCounter == 0) return@LaunchedEffect
         delay(350L)
-        val blackMoves = mutableListOf<Triple<Pair<Int, Int>, Pair<Int, Int>, Boolean>>()
+
+        val allBlackLegal = mutableListOf<Triple<Pair<Int, Int>, Pair<Int, Int>, Boolean>>()
         for (r in 0..7) for (c in 0..7) {
             if (isBlack(board[r][c])) {
-                for (dest in computeMoves(board, r, c)) {
-                    val isCapture = isWhite(board[dest.first][dest.second])
-                    blackMoves.add(Triple(r to c, dest, isCapture))
+                for (dest in legalMovesFor(board, r, c)) {
+                    val isCap = isWhite(board[dest.first][dest.second])
+                    allBlackLegal.add(Triple(r to c, dest, isCap))
                 }
             }
         }
-        if (blackMoves.isEmpty()) {
-            statusText = "Position finished! Loading fresh board..."
-            delay(700L)
+
+        if (allBlackLegal.isEmpty()) {
+            statusText = if (isKingInCheck(board, false)) "Checkmate! Loading fresh board..." else "Stalemate! Loading fresh board..."
+            delay(900L)
+            presetIdx = (presetIdx + 1) % presets.size
+            moveCounter = 0
+            return@LaunchedEffect
+        }
+
+        val chosen = allBlackLegal.filter { it.third }.randomOrNull() ?: allBlackLegal.random()
+        val (from, to, _) = chosen
+        val movedPiece = board[from.first][from.second]
+
+        if (movedPiece == 'k') blackKingMoved = true
+        if (from == (0 to 0)) blackRookAMoved = true
+        if (from == (0 to 7)) blackRookHMoved = true
+
+        val nextEp = if (movedPiece == 'p' && to.first - from.first == 2) {
+            (from.first + 1) to from.second
+        } else null
+
+        val nextBoard = simulateMove(board, from, to, enPassantTarget)
+        enPassantTarget = nextEp
+        board = nextBoard
+
+        val whiteInCheck = isKingInCheck(nextBoard, true)
+        val whiteCanMove = hasAnyLegalMoves(nextBoard, true)
+        if (!whiteCanMove) {
+            statusText = if (whiteInCheck) "Checkmate! Loading next puzzle..." else "Stalemate! Loading next puzzle..."
+            delay(900L)
             presetIdx = (presetIdx + 1) % presets.size
             moveCounter = 0
         } else {
-            val chosen = blackMoves.filter { it.third }.randomOrNull() ?: blackMoves.random()
-            val nextBoard = Array(8) { r -> board[r].clone() }
-            val captured = nextBoard[chosen.second.first][chosen.second.second]
-            nextBoard[chosen.second.first][chosen.second.second] = nextBoard[chosen.first.first][chosen.first.second]
-            nextBoard[chosen.first.first][chosen.first.second] = '.'
-            board = nextBoard
-            if (captured == 'K') {
-                statusText = "King captured! Loading next puzzle..."
-                delay(700L)
-                presetIdx = (presetIdx + 1) % presets.size
-                moveCounter = 0
-            } else {
-                statusText = "Your turn (White)"
-            }
+            statusText = if (whiteInCheck) "CHECK! Protect your King (White)" else "Your turn (White)"
         }
     }
 
+    val whiteKingChecked = remember(board) { isKingInCheck(board, true) }
+
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(statusText, color = Color(0xFFFFAB40), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(10.dp))
+        Text(
+            text = statusText,
+            color = if (whiteKingChecked) Color(0xFFFF5252) else Color(0xFFFFAB40),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(8.dp))
+
+        // White Pawn Promotion Chooser Bar when a pawn reaches rank 0
+        pendingPromotionSq?.let { (pr, pc) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF1F2937), RoundedCornerShape(8.dp))
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Promote to:", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                listOf('Q' to "♕", 'R' to "♖", 'B' to "♗", 'N' to "♘").forEach { (code, sym) ->
+                    Button(
+                        onClick = {
+                            onUserAction()
+                            val promotedBoard = cloneBoard(board)
+                            promotedBoard[pr][pc] = code
+                            board = promotedBoard
+                            pendingPromotionSq = null
+                            statusText = "Promoted! Black thinking..."
+                            moveCounter += 1
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(sym, fontSize = 20.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
 
         Column(
             modifier = Modifier
@@ -749,7 +975,9 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                         val isLightSq = (r + c) % 2 == 0
                         val isSel = selected == (r to c)
                         val isTarget = (r to c) in validTargets
+                        val isCheckedKingSq = whiteKingChecked && board[r][c] == 'K'
                         val bg = when {
+                            isCheckedKingSq -> Color(0xFFD50000)
                             isSel -> Color(0xFF00B0FF)
                             isTarget -> Color(0xFF00C853)
                             isLightSq -> Color(0xFFD7CCC8)
@@ -760,29 +988,38 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .background(bg)
-                                .clickable {
+                                .clickable(enabled = pendingPromotionSq == null) {
                                     onUserAction()
                                     val clicked = r to c
                                     if (clicked in validTargets && selected != null) {
                                         val (sr, sc) = selected!!
-                                        val nextBoard = Array(8) { row -> board[row].clone() }
-                                        val captured = nextBoard[r][c]
-                                        nextBoard[r][c] = nextBoard[sr][sc]
-                                        nextBoard[sr][sc] = '.'
+                                        val movedPiece = board[sr][sc]
+
+                                        if (movedPiece == 'K') whiteKingMoved = true
+                                        if ((sr to sc) == (7 to 0)) whiteRookAMoved = true
+                                        if ((sr to sc) == (7 to 7)) whiteRookHMoved = true
+
+                                        val nextEp = if (movedPiece == 'P' && sr - r == 2) {
+                                            (sr - 1) to sc
+                                        } else null
+
+                                        val nextBoard = simulateMove(board, sr to sc, clicked, enPassantTarget)
+                                        enPassantTarget = nextEp
                                         board = nextBoard
                                         selected = null
                                         validTargets = emptySet()
-                                        if (captured == 'k') {
-                                            statusText = "Checkmate / King won! Loading next..."
-                                            presetIdx = (presetIdx + 1) % presets.size
-                                            moveCounter = 0
+
+                                        // Check if White pawn reached the final rank (row 0)
+                                        if (movedPiece == 'P' && r == 0) {
+                                            pendingPromotionSq = r to c
+                                            statusText = "Choose promotion piece above!"
                                         } else {
                                             statusText = "Black thinking..."
                                             moveCounter += 1
                                         }
                                     } else if (isWhite(board[r][c])) {
                                         selected = clicked
-                                        validTargets = computeMoves(board, r, c)
+                                        validTargets = legalMovesFor(board, r, c)
                                     } else {
                                         selected = null
                                         validTargets = emptySet()
@@ -895,6 +1132,10 @@ fun InteractiveMazeGame(
     }
 }
 
+/**
+ * STAGE 5: Question-Count Based 10-Question Challenge with Interactive Hints
+ * (No rushing countdown timer; generous 60s anti-sleep idle guard per question).
+ */
 @Composable
 fun Stage5CognitiveSprintScreen(
     telemetry: FaceTelemetry,
@@ -904,17 +1145,20 @@ fun Stage5CognitiveSprintScreen(
 ) {
     val latestTelemetry by rememberUpdatedState(telemetry)
     val latestLux by rememberUpdatedState(lux)
-    var remainingSeconds by remember { mutableIntStateOf(180) }
+
+    val targetQuestions = 10
     var currentQ by remember { mutableStateOf(GauntletQuestionBank.nextQuestion()) }
+    var showHint by remember { mutableStateOf(false) }
+    var feedbackBanner by remember { mutableStateOf<String?>(null) }
+
     var answeredCount by remember { mutableIntStateOf(0) }
     var correctCount by remember { mutableIntStateOf(0) }
     var idleSeconds by remember { mutableIntStateOf(0) }
     var darkOrEyesClosedTicks by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
-        while (remainingSeconds > 0) {
+        while (answeredCount < targetQuestions) {
             delay(1000L)
-            remainingSeconds -= 1
             idleSeconds += 1
 
             if (liveTelemetryCheck(latestTelemetry, latestLux)) {
@@ -923,52 +1167,63 @@ fun Stage5CognitiveSprintScreen(
                 darkOrEyesClosedTicks = 0
             }
 
-            if (idleSeconds > 22 || darkOrEyesClosedTicks > 6) {
+            // Generous 60s per question so you can think & read hints without rushing
+            if (idleSeconds > 60 || darkOrEyesClosedTicks > 8) {
                 onFailReset()
                 return@LaunchedEffect
             }
         }
-
-        val accuracy = if (answeredCount > 0) correctCount.toFloat() / answeredCount else 0f
-        if (answeredCount >= 8 && accuracy >= 0.75f) {
-            onSprintComplete()
-        } else {
-            onFailReset()
-        }
     }
 
-    val mins = remainingSeconds / 60
-    val secs = remainingSeconds % 60
     val accPct = if (answeredCount == 0) 100 else (correctCount * 100 / answeredCount)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0E1116))
-            .padding(20.dp),
+            .padding(20.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(
-                    text = "STAGE 5: %02d:%02d".format(mins, secs),
+                    text = "QUESTION ${answeredCount + 1} / $targetQuestions",
                     color = Color(0xFF00E5FF),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "ACC: $accPct% ($correctCount/$answeredCount)",
-                    color = if (accPct >= 75) Color(0xFF00E676) else Color(0xFFFF5252),
-                    fontSize = 18.sp
+                    text = "SCORE: $correctCount / $answeredCount ($accPct%)",
+                    color = if (accPct >= 60) Color(0xFF00E676) else Color(0xFFFF5252),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(
+                progress = { (answeredCount.toFloat() / targetQuestions).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(8.dp),
+                color = Color(0xFF00E676)
+            )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Keep room light ON & eyes visible • Auto-resets if idle > 22s",
+                text = "Take your time • Use Hint if stuck • Keep room light ON & eyes open",
                 color = Color.Gray,
                 fontSize = 12.sp
             )
-            Spacer(Modifier.height(20.dp))
+
+            feedbackBanner?.let { msg ->
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = msg,
+                    color = if (msg.startsWith("Correct")) Color(0xFF00E676) else Color(0xFFFFAB40),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Spacer(Modifier.height(16.dp))
 
             Surface(
                 color = Color(0xFF1A1F26),
@@ -991,20 +1246,59 @@ fun Stage5CognitiveSprintScreen(
                     )
                 }
             }
+
+            Spacer(Modifier.height(12.dp))
+
+            if (!showHint) {
+                OutlinedButton(
+                    onClick = {
+                        idleSeconds = 0
+                        showHint = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Need a Hint?", color = Color(0xFF00E5FF))
+                }
+            } else {
+                Surface(
+                    color = Color(0xFF132A33),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text("HINT", color = Color(0xFF00E5FF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(currentQ.hint, color = Color(0xFFE0F7FA), fontSize = 14.sp)
+                    }
+                }
+            }
         }
+
+        Spacer(Modifier.height(16.dp))
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             currentQ.options.forEachIndexed { idx, option ->
                 Button(
                     onClick = {
                         idleSeconds = 0
+                        val wasCorrect = (idx == currentQ.correctIndex)
                         answeredCount += 1
-                        if (idx == currentQ.correctIndex) {
+                        if (wasCorrect) {
                             correctCount += 1
-                        }
-                        if (answeredCount >= 4 && (correctCount.toFloat() / answeredCount) < 0.60f) {
-                            onFailReset()
+                            feedbackBanner = "Correct! ($correctCount/$answeredCount)"
                         } else {
+                            feedbackBanner = "Incorrect — answer was: ${currentQ.options[currentQ.correctIndex]}"
+                        }
+
+                        if (answeredCount >= targetQuestions) {
+                            // Require at least 6/10 (60%) across the 10 questions
+                            if (correctCount >= 6) {
+                                onSprintComplete()
+                            } else {
+                                onFailReset()
+                            }
+                        } else {
+                            showHint = false
                             currentQ = GauntletQuestionBank.nextQuestion()
                         }
                     },

@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -31,10 +32,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.work.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
 
@@ -222,10 +229,68 @@ fun HomeDashboardScreen(
     val prefs = remember { context.getSharedPreferences("wake_prefs", Context.MODE_PRIVATE) }
     var alarmHour by remember { mutableIntStateOf(prefs.getInt("alarm_hour", 6)) }
     var alarmMinute by remember { mutableIntStateOf(prefs.getInt("alarm_min", 30)) }
-    var cachedTitle by remember { mutableStateOf(prefs.getString("cached_track_title", "Not downloaded yet") ?: "Not downloaded yet") }
+
+    var cachedTitle by remember { mutableStateOf(prefs.getString("cached_track_title", "None yet") ?: "None yet") }
+    var cachedSize by remember { mutableStateOf(prefs.getString("cached_track_size", "") ?: "") }
+    var cachedTime by remember { mutableLongStateOf(prefs.getLong("cached_track_time", 0L)) }
+
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadPhaseText by remember { mutableStateOf("Idle") }
     var statusBanner by remember { mutableStateOf(if (lastCompleted) "Gauntlet cleared! Have a sharp day." else "Ready") }
 
     val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    // Live WorkManager observer loop so download state & completion show immediately
+    LaunchedEffect(Unit) {
+        val wm = WorkManager.getInstance(context)
+        while (true) {
+            val infos = withContext(Dispatchers.IO) {
+                wm.getWorkInfosByTag("evening_track_download").get()
+            }
+            val latest = infos.lastOrNull()
+            if (latest != null) {
+                when (latest.state) {
+                    WorkInfo.State.ENQUEUED -> {
+                        isDownloading = true
+                        downloadPhaseText = "Queued (waiting for network)..."
+                    }
+                    WorkInfo.State.RUNNING -> {
+                        isDownloading = true
+                        downloadPhaseText = latest.progress.getString("status") ?: "Downloading random track..."
+                    }
+                    WorkInfo.State.SUCCEEDED -> {
+                        isDownloading = false
+                        downloadPhaseText = "Download complete!"
+                        cachedTitle = prefs.getString("cached_track_title", "Ready") ?: "Ready"
+                        cachedSize = prefs.getString("cached_track_size", "") ?: ""
+                        cachedTime = prefs.getLong("cached_track_time", 0L)
+                    }
+                    WorkInfo.State.FAILED -> {
+                        isDownloading = false
+                        val err = latest.outputData.getString("error") ?: "Failed"
+                        downloadPhaseText = "Download failed: $err"
+                    }
+                    else -> {
+                        isDownloading = false
+                    }
+                }
+            }
+            delay(800L)
+        }
+    }
+
+    val fileExists = remember(cachedTime, isDownloading) {
+        val f = File(context.filesDir, "tonight_alarm.mp3")
+        f.exists() && f.length() > 100_000L
+    }
+
+    val formattedTime = remember(cachedTime) {
+        if (cachedTime > 0L) {
+            SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(cachedTime))
+        } else {
+            "Never"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -236,11 +301,11 @@ fun HomeDashboardScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text("WAKE GAUNTLET", color = Color(0xFF00E5FF), fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Text(statusBanner, color = Color(0xFF00E676), fontSize = 14.sp)
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(20.dp))
 
-        Text("%02d:%02d".format(alarmHour, alarmMinute), color = Color.White, fontSize = 56.sp, fontWeight = FontWeight.Bold)
+        Text("%02d:%02d".format(alarmHour, alarmMinute), color = Color.White, fontSize = 54.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
 
         if (!hasCamera) {
@@ -274,20 +339,68 @@ fun HomeDashboardScreen(
         OutlinedButton(
             onClick = {
                 val req = OneTimeWorkRequestBuilder<EveningTrackWorker>()
+                    .addTag("evening_track_download")
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                     .build()
-                WorkManager.getInstance(context).enqueue(req)
-                statusBanner = "Fetching tonight's random track in background..."
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    "manual_track_download",
+                    ExistingWorkPolicy.REPLACE,
+                    req
+                )
             },
+            enabled = !isDownloading,
             modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
-            Text("Fetch Tonight's Random Track Now")
+            Text(if (isDownloading) "Downloading Track..." else "Fetch Tonight's Random Track Now")
         }
 
-        Spacer(Modifier.height(12.dp))
-        Text("Tonight's Cached Track: $cachedTitle", color = Color.LightGray, fontSize = 13.sp)
+        Spacer(Modifier.height(14.dp))
 
-        Spacer(Modifier.height(24.dp))
+        // Live Track Cache Status Card
+        Surface(
+            color = Color(0xFF151920),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = when {
+                            isDownloading -> "STATUS: DOWNLOADING"
+                            fileExists -> "STATUS: READY FOR MORNING"
+                            else -> "STATUS: NO TRACK CACHED (USING DEFAULT ALARM)"
+                        },
+                        color = when {
+                            isDownloading -> Color(0xFFFFAB40)
+                            fileExists -> Color(0xFF00E676)
+                            else -> Color(0xFFFF5252)
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (isDownloading) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(6.dp),
+                        color = Color(0xFFFFAB40)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(downloadPhaseText, color = Color.LightGray, fontSize = 12.sp)
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Track: $cachedTitle", color = Color.White, fontSize = 13.sp, maxLines = 2)
+                    if (fileExists) {
+                        Text("Size: $cachedSize  •  Fetched: $formattedTime", color = Color.Gray, fontSize = 12.sp)
+                    } else if (downloadPhaseText.startsWith("Download failed")) {
+                        Text(downloadPhaseText, color = Color(0xFFFF5252), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
         TextButton(onClick = {
             if (!hasCamera) {
                 onRequestPermissions()
@@ -333,6 +446,7 @@ fun scheduleExactAlarmAndEveningPrefetch(context: Context, hour: Int, minute: In
         .coerceAtLeast(5_000L)
 
     val prefetchRequest = OneTimeWorkRequestBuilder<EveningTrackWorker>()
+        .addTag("evening_track_download")
         .setInitialDelay(prefetchDelay, TimeUnit.MILLISECONDS)
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
         .build()

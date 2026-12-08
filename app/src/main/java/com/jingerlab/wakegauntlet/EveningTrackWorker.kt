@@ -3,6 +3,7 @@ package com.jingerlab.wakegauntlet
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -18,26 +19,33 @@ class EveningTrackWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
+            setProgress(workDataOf("status" to "Searching open audio catalog..."))
+
             val client = OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
                 .build()
 
-            // Query random open-license audio items from Internet Archive
-            val randomPage = (1..40).random()
+            val randomPage = (1..45).random()
             val searchUrl = "https://archive.org/advancedsearch.php?q=mediatype:(audio)+AND+format:(VBR+MP3)&fl[]=identifier,title&rows=25&page=$randomPage&output=json"
             val searchResp = client.newCall(Request.Builder().url(searchUrl).build()).execute()
-            val docs = JSONObject(searchResp.body?.string() ?: return@withContext Result.retry())
+            val bodyStr = searchResp.body?.string()
+                ?: return@withContext Result.failure(workDataOf("error" to "Empty catalog response"))
+
+            val docs = JSONObject(bodyStr)
                 .getJSONObject("response")
                 .getJSONArray("docs")
 
-            if (docs.length() == 0) return@withContext Result.retry()
+            if (docs.length() == 0) {
+                return@withContext Result.failure(workDataOf("error" to "No tracks returned"))
+            }
 
             val chosen = docs.getJSONObject((0 until docs.length()).random())
             val identifier = chosen.getString("identifier")
             val title = chosen.optString("title", identifier)
 
-            // Resolve first playable MP3 file in that item
+            setProgress(workDataOf("status" to "Resolving audio stream for \"$title\"..."))
+
             val metaUrl = "https://archive.org/metadata/$identifier/files"
             val metaResp = client.newCall(Request.Builder().url(metaUrl).build()).execute()
             val files = JSONObject(metaResp.body?.string() ?: return@withContext Result.retry())
@@ -54,24 +62,31 @@ class EveningTrackWorker(
                 }
             }
 
-            if (mp3Name == null) return@withContext Result.retry()
+            if (mp3Name == null) {
+                return@withContext Result.retry()
+            }
+
+            setProgress(workDataOf("status" to "Downloading MP3: $title..."))
 
             val downloadUrl = "https://archive.org/download/$identifier/${mp3Name.replace(" ", "%20")}"
             val audioResp = client.newCall(Request.Builder().url(downloadUrl).build()).execute()
-            val bytes = audioResp.body?.bytes() ?: return@withContext Result.retry()
+            val bytes = audioResp.body?.bytes()
+                ?: return@withContext Result.failure(workDataOf("error" to "Audio stream interrupted"))
 
             val outFile = File(applicationContext.filesDir, "tonight_alarm.mp3")
             outFile.writeBytes(bytes)
 
+            val sizeMb = String.format("%.2f MB", bytes.size / (1024.0 * 1024.0))
             applicationContext.getSharedPreferences("wake_prefs", Context.MODE_PRIVATE)
                 .edit()
                 .putString("cached_track_title", title)
+                .putString("cached_track_size", sizeMb)
                 .putLong("cached_track_time", System.currentTimeMillis())
                 .apply()
 
-            Result.success()
+            Result.success(workDataOf("title" to title, "size" to sizeMb))
         } catch (e: Exception) {
-            Result.retry()
+            Result.failure(workDataOf("error" to (e.localizedMessage ?: "Network error")))
         }
     }
 }
