@@ -236,7 +236,7 @@ fun Stage2RoomLightScreen(
 
 /**
  * STAGE 3A: Separate Face & Gaze Lock with real-time visual crosshair feedback
- * so you can see exactly where your head/gaze is pointing relative to the target.
+ * using rememberUpdatedState so the loop always reads live camera telemetry.
  */
 @Composable
 fun Stage3AFaceGazeScreen(
@@ -244,31 +244,32 @@ fun Stage3AFaceGazeScreen(
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
+    val latestTelemetry by rememberUpdatedState(telemetry)
     var dotPhase by remember { mutableFloatStateOf(0f) }
     var holdTicks by remember { mutableIntStateOf(0) }
     var closedEyeStreak by remember { mutableIntStateOf(0) }
     var passedTriggered by remember { mutableStateOf(false) }
-    val requiredTicks = 35 // 3.5 seconds on target
+    val requiredTicks = 30 // 3.0 seconds on target
 
-    // Map live head yaw/pitch to normalized [-1, 1] screen coordinates (mirrored for front cam)
-    val userNormX = (-telemetry.yawY / 22f).coerceIn(-1f, 1f)
-    val userNormY = (-telemetry.pitchX / 18f).coerceIn(-1f, 1f)
+    val userNormX = (-telemetry.yawY / 20f).coerceIn(-1f, 1f)
+    val userNormY = (-telemetry.pitchX / 16f).coerceIn(-1f, 1f)
 
-    val targetNormX = cos(dotPhase) * 0.65f
-    val targetNormY = sin(dotPhase * 0.8f) * 0.45f
+    val targetNormX = cos(dotPhase) * 0.60f
+    val targetNormY = sin(dotPhase * 0.8f) * 0.42f
 
     val isAligned = telemetry.faceDetected &&
         telemetry.eyesOpen &&
-        hypot(userNormX - targetNormX, userNormY - targetNormY) < 0.42f
+        hypot(userNormX - targetNormX, userNormY - targetNormY) < 0.48f
 
     LaunchedEffect(Unit) {
         while (!passedTriggered) {
             delay(100L)
-            dotPhase += 0.08f
+            dotPhase += 0.07f
 
-            if (!telemetry.faceDetected || !telemetry.eyesOpen) {
+            val live = latestTelemetry
+            if (!live.faceDetected || !live.eyesOpen) {
                 closedEyeStreak += 1
-                if (closedEyeStreak >= 60) {
+                if (closedEyeStreak >= 65) {
                     onFailReset()
                 }
                 continue
@@ -276,7 +277,13 @@ fun Stage3AFaceGazeScreen(
                 closedEyeStreak = 0
             }
 
-            if (isAligned) {
+            val curUserX = (-live.yawY / 20f).coerceIn(-1f, 1f)
+            val curUserY = (-live.pitchX / 16f).coerceIn(-1f, 1f)
+            val curTargetX = cos(dotPhase) * 0.60f
+            val curTargetY = sin(dotPhase * 0.8f) * 0.42f
+            val currentlyAligned = hypot(curUserX - curTargetX, curUserY - curTargetY) < 0.48f
+
+            if (currentlyAligned) {
                 holdTicks += 1
                 if (holdTicks >= requiredTicks) {
                     passedTriggered = true
@@ -327,20 +334,18 @@ fun Stage3AFaceGazeScreen(
                 val uy = size.height / 2f + userNormY * (size.height * 0.38f)
                 val userCenter = Offset(ux, uy)
 
-                // Target zone ring
                 drawCircle(
                     color = if (isAligned) Color(0xFF00E676).copy(alpha = 0.25f) else Color(0xFF00E5FF).copy(alpha = 0.15f),
-                    radius = 95f,
+                    radius = 105f,
                     center = targetCenter
                 )
                 drawCircle(
                     color = if (isAligned) Color(0xFF00E676) else Color(0xFF00E5FF),
-                    radius = 95f,
+                    radius = 105f,
                     center = targetCenter,
                     style = Stroke(width = 6f)
                 )
 
-                // User live gaze/head crosshair
                 if (telemetry.faceDetected) {
                     drawCircle(Color.White, radius = 20f, center = userCenter)
                     drawLine(Color.White, Offset(userCenter.x - 36f, userCenter.y), Offset(userCenter.x + 36f, userCenter.y), 4f)
@@ -354,7 +359,7 @@ fun Stage3AFaceGazeScreen(
             text = when {
                 !telemetry.faceDetected -> "STATUS: Position your face in front of camera"
                 !telemetry.eyesOpen -> "STATUS: Open both eyes wide"
-                isAligned -> "LOCKED ON! Hold steady..."
+                isAligned -> "LOCKED ON! Hold steady (${(holdTicks * 100 / requiredTicks)}%)..."
                 else -> "Move crosshair onto the target circle"
             },
             color = if (isAligned) Color(0xFF00E676) else Color(0xFFFFAB40),
@@ -381,30 +386,32 @@ fun Stage3BHeadExercisesScreen(
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
+    val latestTelemetry by rememberUpdatedState(telemetry)
     val exercises = remember { HeadExercise.entries.shuffled().take(2) }
     var stepIndex by remember { mutableIntStateOf(0) }
     var holdTicks by remember { mutableIntStateOf(0) }
     var closedEyeStreak by remember { mutableIntStateOf(0) }
     var passedTriggered by remember { mutableStateOf(false) }
-    val requiredHoldTicks = 15 // 1.5s hold once threshold is reached
+    val requiredHoldTicks = 15
+
+    fun computeAngleProgress(ex: HeadExercise, t: FaceTelemetry): Float = when (ex) {
+        HeadExercise.LOOK_LEFT -> (t.yawY / 18f).coerceIn(0f, 1f)
+        HeadExercise.LOOK_RIGHT -> (-t.yawY / 18f).coerceIn(0f, 1f)
+        HeadExercise.TILT_UP -> (t.pitchX / 13f).coerceIn(0f, 1f)
+        HeadExercise.TILT_DOWN -> (-t.pitchX / 11f).coerceIn(0f, 1f)
+    }
 
     val currentEx = exercises[stepIndex]
-
-    // Calculate normalized progress (0f..1f) toward reaching the target angle so user gets instant feedback
-    val angleProgress = when (currentEx) {
-        HeadExercise.LOOK_LEFT -> (telemetry.yawY / 18f).coerceIn(0f, 1f)
-        HeadExercise.LOOK_RIGHT -> (-telemetry.yawY / 18f).coerceIn(0f, 1f)
-        HeadExercise.TILT_UP -> (telemetry.pitchX / 13f).coerceIn(0f, 1f)
-        HeadExercise.TILT_DOWN -> (-telemetry.pitchX / 11f).coerceIn(0f, 1f)
-    }
+    val angleProgress = computeAngleProgress(currentEx, telemetry)
     val thresholdReached = telemetry.faceDetected && telemetry.eyesOpen && angleProgress >= 1.0f
 
     LaunchedEffect(Unit) {
         while (!passedTriggered) {
             delay(100L)
-            if (!telemetry.faceDetected || !telemetry.eyesOpen) {
+            val live = latestTelemetry
+            if (!live.faceDetected || !live.eyesOpen) {
                 closedEyeStreak += 1
-                if (closedEyeStreak >= 60) {
+                if (closedEyeStreak >= 65) {
                     onFailReset()
                 }
                 continue
@@ -412,7 +419,10 @@ fun Stage3BHeadExercisesScreen(
                 closedEyeStreak = 0
             }
 
-            if (thresholdReached) {
+            val activeEx = exercises[stepIndex]
+            val liveReached = computeAngleProgress(activeEx, live) >= 1.0f
+
+            if (liveReached) {
                 holdTicks += 1
                 if (holdTicks >= requiredHoldTicks) {
                     holdTicks = 0
@@ -473,7 +483,6 @@ fun Stage3BHeadExercisesScreen(
 
 /**
  * STAGE 4: 2-Minute Chess Tactics OR Maze Exit Challenge (50/50 random selection).
- * Win or lose doesn't matter—continuous active interaction with eyes open & room light on passes.
  */
 @Composable
 fun Stage4PuzzleOrMazeScreen(
@@ -482,8 +491,10 @@ fun Stage4PuzzleOrMazeScreen(
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
+    val latestTelemetry by rememberUpdatedState(telemetry)
+    val latestLux by rememberUpdatedState(lux)
     val useChess = remember { Random.nextBoolean() }
-    var remainingSeconds by remember { mutableIntStateOf(120) } // 2 minutes
+    var remainingSeconds by remember { mutableIntStateOf(120) }
     var lastActivityTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var darkOrEyesClosedTicks by remember { mutableIntStateOf(0) }
     var completed by remember { mutableStateOf(false) }
@@ -493,11 +504,10 @@ fun Stage4PuzzleOrMazeScreen(
             delay(1000L)
             remainingSeconds -= 1
 
+            val live = liveTelemetryCheck(latestTelemetry, latestLux)
             val idleSec = (System.currentTimeMillis() - lastActivityTimeMs) / 1000L
-            val roomDark = lux < 110f && telemetry.frameLuma < 90.0
-            val eyesClosed = !telemetry.faceDetected || !telemetry.eyesOpen
 
-            if (roomDark || eyesClosed) {
+            if (live) {
                 darkOrEyesClosedTicks += 1
             } else {
                 darkOrEyesClosedTicks = 0
@@ -537,7 +547,7 @@ fun Stage4PuzzleOrMazeScreen(
         }
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (useChess) "Play actively (White). Win or lose—just keep thinking!" else "Reach the GREEN exit square (or solve mazes until timer ends).",
+            text = if (useChess) "Play actively (White). Win or lose—just keep thinking!" else "Reach the GREEN exit square to advance!",
             color = Color.LightGray,
             fontSize = 13.sp
         )
@@ -561,12 +571,16 @@ fun Stage4PuzzleOrMazeScreen(
     }
 }
 
+private fun liveTelemetryCheck(telemetry: FaceTelemetry, lux: Float): Boolean {
+    val roomDark = lux < 110f && telemetry.frameLuma < 90.0
+    val eyesClosed = !telemetry.faceDetected || !telemetry.eyesOpen
+    return roomDark || eyesClosed
+}
+
 @Composable
 fun InteractiveChessBoard(onUserAction: () -> Unit) {
-    // Curated tactical starting positions (White to move)
     val presets = remember {
         listOf(
-            // Back-rank / tactical middlegame 1
             listOf(
                 "r.b.k..r",
                 "ppqp.ppp",
@@ -577,7 +591,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                 "PPP..PPP",
                 "R..Q.RK."
             ),
-            // Fork & pin tactical setup 2
             listOf(
                 "r...k..r",
                 "ppp..ppp",
@@ -588,7 +601,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                 "PP..QPPP",
                 "R.B..RK."
             ),
-            // Endgame tactics 3
             listOf(
                 "....k...",
                 "pp....pp",
@@ -686,7 +698,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         else -> ""
     }
 
-    // Black auto-response whenever moveCounter increments
     LaunchedEffect(moveCounter) {
         if (moveCounter == 0) return@LaunchedEffect
         delay(350L)
@@ -802,7 +813,7 @@ fun InteractiveMazeGame(
 ) {
     val gridSize = 11
     val maze = remember {
-        val grid = Array(gridSize) { BooleanArray(gridSize) { true } } // true = wall
+        val grid = Array(gridSize) { BooleanArray(gridSize) { true } }
         fun carve(r: Int, c: Int) {
             grid[r][c] = false
             val dirs = listOf(-2 to 0, 2 to 0, 0 to -2, 0 to 2).shuffled()
@@ -854,13 +865,11 @@ fun InteractiveMazeGame(
                     }
                 }
             }
-            // Goal square
             drawRect(
                 color = Color(0xFF00E676),
                 topLeft = Offset(goalPos.second * cellW + 4f, goalPos.first * cellH + 4f),
                 size = Size(cellW - 8f, cellH - 8f)
             )
-            // Player orb
             drawCircle(
                 color = Color(0xFF00E5FF),
                 radius = cellW * 0.36f,
@@ -869,7 +878,6 @@ fun InteractiveMazeGame(
         }
 
         Spacer(Modifier.height(14.dp))
-        // D-Pad controls
         Button(onClick = { tryMove(-1, 0) }, modifier = Modifier.size(64.dp), shape = CircleShape) {
             Text("▲", fontSize = 20.sp)
         }
@@ -894,7 +902,9 @@ fun Stage5CognitiveSprintScreen(
     onSprintComplete: () -> Unit,
     onFailReset: () -> Unit
 ) {
-    var remainingSeconds by remember { mutableIntStateOf(180) } // 3-minute Math/Stats/Grammar/GK sprint
+    val latestTelemetry by rememberUpdatedState(telemetry)
+    val latestLux by rememberUpdatedState(lux)
+    var remainingSeconds by remember { mutableIntStateOf(180) }
     var currentQ by remember { mutableStateOf(GauntletQuestionBank.nextQuestion()) }
     var answeredCount by remember { mutableIntStateOf(0) }
     var correctCount by remember { mutableIntStateOf(0) }
@@ -907,9 +917,7 @@ fun Stage5CognitiveSprintScreen(
             remainingSeconds -= 1
             idleSeconds += 1
 
-            val roomDark = lux < 110f && telemetry.frameLuma < 90.0
-            val eyesClosed = !telemetry.faceDetected || !telemetry.eyesOpen
-            if (roomDark || eyesClosed) {
+            if (liveTelemetryCheck(latestTelemetry, latestLux)) {
                 darkOrEyesClosedTicks += 1
             } else {
                 darkOrEyesClosedTicks = 0
