@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -382,10 +383,6 @@ data class PoseChallenge(
     val holdTicksRequired: Int
 )
 
-/**
- * STAGE 3B: Randomized 3-pose sequence from 6 dynamic movements with varied hold durations
- * and live radial/linear feedback so every morning feels different.
- */
 @Composable
 fun Stage3BHeadExercisesScreen(
     telemetry: FaceTelemetry,
@@ -395,7 +392,7 @@ fun Stage3BHeadExercisesScreen(
     val latestTelemetry by rememberUpdatedState(telemetry)
     val challenges = remember {
         HeadPoseType.entries.shuffled().take(3).map { pose ->
-            PoseChallenge(pose = pose, holdTicksRequired = Random.nextInt(14, 24)) // 1.4s to 2.3s varied
+            PoseChallenge(pose = pose, holdTicksRequired = Random.nextInt(14, 24))
         }
     }
     var stepIndex by remember { mutableIntStateOf(0) }
@@ -522,6 +519,10 @@ fun Stage3BHeadExercisesScreen(
     }
 }
 
+/**
+ * STAGE 4: Alternates strictly between Chess and 21x21 Labyrinth Maze
+ * (and includes a mode-switch button if you want to play Chess right away).
+ */
 @Composable
 fun Stage4PuzzleOrMazeScreen(
     telemetry: FaceTelemetry,
@@ -529,12 +530,22 @@ fun Stage4PuzzleOrMazeScreen(
     onPassed: () -> Unit,
     onFailReset: () -> Unit
 ) {
+    val context = LocalContext.current
     val latestTelemetry by rememberUpdatedState(telemetry)
     val latestLux by rememberUpdatedState(lux)
-    val useChess = remember { Random.nextBoolean() }
+
+    // Strictly alternate Chess and Maze across sessions so you never get stuck on one repeatedly
+    var useChess by remember {
+        val prefs = context.getSharedPreferences("wake_prefs", android.content.Context.MODE_PRIVATE)
+        val lastWasChess = prefs.getBoolean("last_stage4_chess", false)
+        val nextIsChess = !lastWasChess
+        prefs.edit().putBoolean("last_stage4_chess", nextIsChess).apply()
+        mutableStateOf(nextIsChess)
+    }
+
     var remainingSeconds by remember { mutableIntStateOf(120) }
     var lastActivityTimeMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var darkOrEyesClosedTicks by remember { mutableIntStateOf(0) }
+    var darkStreak by remember { mutableIntStateOf(0) }
     var completed by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -543,13 +554,14 @@ fun Stage4PuzzleOrMazeScreen(
             remainingSeconds -= 1
 
             val idleSec = (System.currentTimeMillis() - lastActivityTimeMs) / 1000L
-            if (liveTelemetryCheck(latestTelemetry, latestLux)) {
-                darkOrEyesClosedTicks += 1
+            val roomDark = latestLux < 110f && latestTelemetry.frameLuma < 85.0
+            if (roomDark) {
+                darkStreak += 1
             } else {
-                darkOrEyesClosedTicks = 0
+                darkStreak = 0
             }
 
-            if (idleSec > 30L || darkOrEyesClosedTicks > 8) {
+            if (idleSec > 35L || darkStreak > 8) {
                 onFailReset()
                 return@LaunchedEffect
             }
@@ -567,27 +579,47 @@ fun Stage4PuzzleOrMazeScreen(
             .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                text = if (useChess) "STAGE 4: 2-MIN CHESS" else "STAGE 4: MAZE ESCAPE",
+                text = if (useChess) "STAGE 4: 2-MIN CHESS" else "STAGE 4: 21×21 LABYRINTH",
                 color = Color(0xFF00E5FF),
-                fontSize = 18.sp,
+                fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
-            Text(
-                text = "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60),
-                color = Color(0xFF00E676),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = {
+                        lastActivityTimeMs = System.currentTimeMillis()
+                        useChess = !useChess
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (useChess) "Switch to Maze" else "Switch to Chess",
+                        color = Color(0xFFFFAB40),
+                        fontSize = 12.sp
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "%02d:%02d".format(remainingSeconds / 60, remainingSeconds % 60),
+                    color = Color(0xFF00E676),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
-            text = if (useChess) "Full rules active (promotion, castling, en passant, check)." else "Reach the GREEN exit square to advance!",
+            text = if (useChess) "Full rules active (promotion, castling, en passant, check)." else "Swipe on the board or use D-pad to reach the GREEN exit.",
             color = Color.LightGray,
-            fontSize = 13.sp
+            fontSize = 12.sp
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
         if (useChess) {
             InteractiveChessBoard(
@@ -607,24 +639,10 @@ fun Stage4PuzzleOrMazeScreen(
     }
 }
 
-private fun liveTelemetryCheck(telemetry: FaceTelemetry, lux: Float): Boolean {
-    val roomDark = lux < 110f && telemetry.frameLuma < 90.0
-    val eyesClosed = !telemetry.faceDetected || !telemetry.eyesOpen
-    return roomDark || eyesClosed
-}
-
-/**
- * Full-Rule Interactive Chess Engine:
- * - Pawn promotion on rank 0 (with UI picker for White: Q, R, B, N) and rank 7 (auto-Queen for Black)
- * - En passant captures
- * - Kingside & Queenside castling (verifying empty path and non-attacked transit squares)
- * - Strict legal move filtering (cannot leave own King in check) + Checkmate & Stalemate detection
- */
 @Composable
 fun InteractiveChessBoard(onUserAction: () -> Unit) {
     val presets = remember {
         listOf(
-            // Standard opening / middlegame with castling & promotion potential
             listOf(
                 "r3k2r",
                 "pppq1ppp",
@@ -635,18 +653,16 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                 "PPP2PPP",
                 "R3K2R"
             ),
-            // Advanced passed-pawn promotion endgame
             listOf(
                 "4k3",
                 "1P3pp1",
-                "8",
+                "........",
                 "4N3",
-                "8",
+                "........",
                 "5P2",
                 "P5PP",
                 "R3K2R"
             ),
-            // Tactical middlegame
             listOf(
                 "r1bqk2r",
                 "pppp1ppp",
@@ -660,16 +676,28 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         )
     }
 
+    fun expandFenRow(rowStr: String): CharArray {
+        val out = CharArray(8) { '.' }
+        var idx = 0
+        for (ch in rowStr) {
+            if (ch.isDigit()) {
+                idx += ch.digitToInt()
+            } else if (idx < 8) {
+                out[idx++] = ch
+            }
+        }
+        return out
+    }
+
     var presetIdx by remember { mutableIntStateOf(Random.nextInt(presets.size)) }
     var board by remember(presetIdx) {
-        mutableStateOf(Array(8) { r -> presets[presetIdx][r].toCharArray() })
+        mutableStateOf(Array(8) { r -> expandFenRow(presets[presetIdx][r]) })
     }
     var selected by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var validTargets by remember { mutableStateOf<Set<Pair<Int, Int>>>(emptySet()) }
     var statusText by remember { mutableStateOf("Your turn (White) — Tap a piece") }
     var moveCounter by remember { mutableIntStateOf(0) }
 
-    // Special state tracking for full rules
     var enPassantTarget by remember(presetIdx) { mutableStateOf<Pair<Int, Int>?>(null) }
     var whiteKingMoved by remember(presetIdx) { mutableStateOf(false) }
     var blackKingMoved by remember(presetIdx) { mutableStateOf(false) }
@@ -677,8 +705,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
     var whiteRookHMoved by remember(presetIdx) { mutableStateOf(false) }
     var blackRookAMoved by remember(presetIdx) { mutableStateOf(false) }
     var blackRookHMoved by remember(presetIdx) { mutableStateOf(false) }
-
-    // Pending White pawn promotion destination
     var pendingPromotionSq by remember(presetIdx) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun isWhite(c: Char) = c in 'A'..'Z'
@@ -811,12 +837,10 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         val (dr, dc) = to
         val piece = next[sr][sc]
 
-        // En passant capture removes the pawn behind target square
         if (piece.uppercaseChar() == 'P' && to == epTarget && sc != dc && next[dr][dc] == '.') {
             next[sr][dc] = '.'
         }
 
-        // Castling moves the corresponding rook
         if (piece.uppercaseChar() == 'K' && abs(dc - sc) == 2) {
             if (dc == 6) {
                 next[sr][5] = next[sr][7]
@@ -830,7 +854,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         next[dr][dc] = piece
         next[sr][sc] = '.'
 
-        // Auto-promote Black pawns on rank 7 (White promotion handled via chooser)
         if (piece == 'p' && dr == 7) {
             next[dr][dc] = 'q'
         }
@@ -843,7 +866,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         val white = isWhite(piece)
         val candidates = pseudoMoves(b, r, c, enPassantTarget, includeCastling = true)
         return candidates.filter { dest ->
-            // Prevent castling out of, through, or into check
             if (piece.uppercaseChar() == 'K' && abs(dest.second - c) == 2) {
                 if (isKingInCheck(b, white)) return@filter false
                 val transitCol = (c + dest.second) / 2
@@ -870,7 +892,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         else -> ""
     }
 
-    // Black AI response
     LaunchedEffect(moveCounter) {
         if (moveCounter == 0) return@LaunchedEffect
         delay(350L)
@@ -932,7 +953,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
 
-        // White Pawn Promotion Chooser Bar when a pawn reaches rank 0
         pendingPromotionSq?.let { (pr, pc) ->
             Row(
                 modifier = Modifier
@@ -1009,7 +1029,6 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
                                         selected = null
                                         validTargets = emptySet()
 
-                                        // Check if White pawn reached the final rank (row 0)
                                         if (movedPiece == 'P' && r == 0) {
                                             pendingPromotionSq = r to c
                                             statusText = "Choose promotion piece above!"
@@ -1043,12 +1062,16 @@ fun InteractiveChessBoard(onUserAction: () -> Unit) {
     }
 }
 
+/**
+ * 21x21 Labyrinth Maze (10x10 walkable rooms with winding corridors & dead ends)
+ * Supports both direct swipe gestures on the maze and D-pad buttons.
+ */
 @Composable
 fun InteractiveMazeGame(
     onUserAction: () -> Unit,
     onMazeSolved: () -> Unit
 ) {
-    val gridSize = 11
+    val gridSize = 21
     val maze = remember {
         val grid = Array(gridSize) { BooleanArray(gridSize) { true } }
         fun carve(r: Int, c: Int) {
@@ -1069,6 +1092,8 @@ fun InteractiveMazeGame(
 
     var playerPos by remember { mutableStateOf(1 to 1) }
     val goalPos = (gridSize - 2) to (gridSize - 2)
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
 
     fun tryMove(dr: Int, dc: Int) {
         onUserAction()
@@ -1088,6 +1113,29 @@ fun InteractiveMazeGame(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .background(Color(0xFF1A1F26))
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = {
+                            dragAccumX = 0f
+                            dragAccumY = 0f
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            dragAccumX += dragAmount.x
+                            dragAccumY += dragAmount.y
+                            val threshold = 28f
+                            if (abs(dragAccumX) > threshold || abs(dragAccumY) > threshold) {
+                                if (abs(dragAccumX) > abs(dragAccumY)) {
+                                    tryMove(0, if (dragAccumX > 0) 1 else -1)
+                                } else {
+                                    tryMove(if (dragAccumY > 0) 1 else -1, 0)
+                                }
+                                dragAccumX = 0f
+                                dragAccumY = 0f
+                            }
+                        }
+                    )
+                }
         ) {
             val cellW = size.width / gridSize
             val cellH = size.height / gridSize
@@ -1102,39 +1150,48 @@ fun InteractiveMazeGame(
                     }
                 }
             }
+            // Start marker
+            drawRect(
+                color = Color(0xFF00E5FF).copy(alpha = 0.25f),
+                topLeft = Offset(1 * cellW + 2f, 1 * cellH + 2f),
+                size = Size(cellW - 4f, cellH - 4f)
+            )
+            // Goal marker
             drawRect(
                 color = Color(0xFF00E676),
-                topLeft = Offset(goalPos.second * cellW + 4f, goalPos.first * cellH + 4f),
-                size = Size(cellW - 8f, cellH - 8f)
+                topLeft = Offset(goalPos.second * cellW + 2f, goalPos.first * cellH + 2f),
+                size = Size(cellW - 4f, cellH - 4f)
             )
+            // Player orb
             drawCircle(
                 color = Color(0xFF00E5FF),
-                radius = cellW * 0.36f,
+                radius = cellW * 0.40f,
                 center = Offset((playerPos.second + 0.5f) * cellW, (playerPos.first + 0.5f) * cellH)
             )
         }
 
-        Spacer(Modifier.height(14.dp))
-        Button(onClick = { tryMove(-1, 0) }, modifier = Modifier.size(64.dp), shape = CircleShape) {
-            Text("▲", fontSize = 20.sp)
+        Spacer(Modifier.height(10.dp))
+        Button(onClick = { tryMove(-1, 0) }, modifier = Modifier.size(56.dp), shape = CircleShape) {
+            Text("▲", fontSize = 18.sp)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-            Button(onClick = { tryMove(0, -1) }, modifier = Modifier.size(64.dp), shape = CircleShape) {
-                Text("◀", fontSize = 20.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Button(onClick = { tryMove(0, -1) }, modifier = Modifier.size(56.dp), shape = CircleShape) {
+                Text("◀", fontSize = 18.sp)
             }
-            Button(onClick = { tryMove(0, 1) }, modifier = Modifier.size(64.dp), shape = CircleShape) {
-                Text("▶", fontSize = 20.sp)
+            Button(onClick = { tryMove(0, 1) }, modifier = Modifier.size(56.dp), shape = CircleShape) {
+                Text("▶", fontSize = 18.sp)
             }
         }
-        Button(onClick = { tryMove(1, 0) }, modifier = Modifier.size(64.dp), shape = CircleShape) {
-            Text("▼", fontSize = 20.sp)
+        Button(onClick = { tryMove(1, 0) }, modifier = Modifier.size(56.dp), shape = CircleShape) {
+            Text("▼", fontSize = 18.sp)
         }
     }
 }
 
 /**
- * STAGE 5: Question-Count Based 10-Question Challenge with Interactive Hints
- * (No rushing countdown timer; generous 60s anti-sleep idle guard per question).
+ * STAGE 5: 10-Question Challenge with Hints.
+ * Fixed false resets: looking down at options no longer trips eye-closure;
+ * only turning off the room light or walking away from the phone for >15s triggers a reset.
  */
 @Composable
 fun Stage5CognitiveSprintScreen(
@@ -1154,21 +1211,30 @@ fun Stage5CognitiveSprintScreen(
     var answeredCount by remember { mutableIntStateOf(0) }
     var correctCount by remember { mutableIntStateOf(0) }
     var idleSeconds by remember { mutableIntStateOf(0) }
-    var darkOrEyesClosedTicks by remember { mutableIntStateOf(0) }
+    var roomDarkSeconds by remember { mutableIntStateOf(0) }
+    var noFaceSeconds by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         while (answeredCount < targetQuestions) {
             delay(1000L)
             idleSeconds += 1
 
-            if (liveTelemetryCheck(latestTelemetry, latestLux)) {
-                darkOrEyesClosedTicks += 1
+            val roomDark = latestLux < 100f && latestTelemetry.frameLuma < 80.0
+            if (roomDark) {
+                roomDarkSeconds += 1
             } else {
-                darkOrEyesClosedTicks = 0
+                roomDarkSeconds = 0
             }
 
-            // Generous 60s per question so you can think & read hints without rushing
-            if (idleSeconds > 60 || darkOrEyesClosedTicks > 8) {
+            // Only track complete absence of face (not downward eye gaze while reading)
+            if (!latestTelemetry.faceDetected) {
+                noFaceSeconds += 1
+            } else {
+                noFaceSeconds = 0
+            }
+
+            // Reset only if room light turned off >8s, walked away >18s, or completely idle >75s
+            if (idleSeconds > 75 || roomDarkSeconds > 8 || noFaceSeconds > 18) {
                 onFailReset()
                 return@LaunchedEffect
             }
@@ -1176,6 +1242,7 @@ fun Stage5CognitiveSprintScreen(
     }
 
     val accPct = if (answeredCount == 0) 100 else (correctCount * 100 / answeredCount)
+    val showWarning = roomDarkSeconds >= 3 || noFaceSeconds >= 8
 
     Column(
         modifier = Modifier
@@ -1207,11 +1274,25 @@ fun Stage5CognitiveSprintScreen(
                 color = Color(0xFF00E676)
             )
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Take your time • Use Hint if stuck • Keep room light ON & eyes open",
-                color = Color.Gray,
-                fontSize = 12.sp
-            )
+
+            if (showWarning) {
+                Text(
+                    text = if (roomDarkSeconds >= 3) {
+                        "WARNING: Room light too dark! Turn light back on (${8 - roomDarkSeconds}s)"
+                    } else {
+                        "WARNING: Keep your face visible to camera (${18 - noFaceSeconds}s)"
+                    },
+                    color = Color(0xFFFF5252),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            } else {
+                Text(
+                    text = "Take your time • Use Hint if stuck • Need 6/10 to pass",
+                    color = Color.Gray,
+                    fontSize = 12.sp
+                )
+            }
 
             feedbackBanner?.let { msg ->
                 Spacer(Modifier.height(10.dp))
@@ -1291,7 +1372,6 @@ fun Stage5CognitiveSprintScreen(
                         }
 
                         if (answeredCount >= targetQuestions) {
-                            // Require at least 6/10 (60%) across the 10 questions
                             if (correctCount >= 6) {
                                 onSprintComplete()
                             } else {
