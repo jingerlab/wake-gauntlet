@@ -35,6 +35,8 @@ import androidx.work.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -44,6 +46,124 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.system.exitProcess
+
+data class AlarmItem(
+    val id: Int,
+    val hour: Int,
+    val minute: Int,
+    val enabled: Boolean
+)
+
+object AlarmStorage {
+    private const val PREFS_NAME = "wake_prefs"
+    private const val KEY_ALARMS = "alarms_json"
+
+    fun loadAlarms(context: Context): List<AlarmItem> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ALARMS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val obj = arr.getJSONObject(i)
+                AlarmItem(
+                    id = obj.getInt("id"),
+                    hour = obj.getInt("hour"),
+                    minute = obj.getInt("minute"),
+                    enabled = obj.getBoolean("enabled")
+                )
+            }.sortedWith(compareBy({ it.hour }, { it.minute }))
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveAlarms(context: Context, alarms: List<AlarmItem>) {
+        val arr = JSONArray()
+        alarms.forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("hour", a.hour)
+                    put("minute", a.minute)
+                    put("enabled", a.enabled)
+                }
+            )
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ALARMS, arr.toString())
+            .apply()
+    }
+
+    fun nextTriggerMillis(hour: Int, minute: Int): Long {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= System.currentTimeMillis()) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        return cal.timeInMillis
+    }
+
+    fun syncAllAlarms(context: Context, alarms: List<AlarmItem>) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+            return
+        }
+
+        var earliestEnabledMillis: Long? = null
+
+        for (alarm in alarms) {
+            val intent = Intent(context, AlarmReceiver::class.java).apply {
+                putExtra("alarm_id", alarm.id)
+            }
+            val pi = PendingIntent.getBroadcast(
+                context,
+                alarm.id,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            if (alarm.enabled) {
+                val triggerAt = nextTriggerMillis(alarm.hour, alarm.minute)
+                alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, pi), pi)
+                if (earliestEnabledMillis == null || triggerAt < earliestEnabledMillis) {
+                    earliestEnabledMillis = triggerAt
+                }
+            } else {
+                alarmManager.cancel(pi)
+            }
+        }
+
+        // Schedule evening track pre-fetch 7 hours before the earliest active alarm
+        val wm = WorkManager.getInstance(context)
+        if (earliestEnabledMillis != null) {
+            val prefetchDelay = (earliestEnabledMillis - System.currentTimeMillis() - TimeUnit.HOURS.toMillis(7))
+                .coerceAtLeast(5_000L)
+
+            val prefetchRequest = OneTimeWorkRequestBuilder<EveningTrackWorker>()
+                .addTag("evening_track_download")
+                .setInitialDelay(prefetchDelay, TimeUnit.MILLISECONDS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+
+            wm.enqueueUniqueWork(
+                "evening_track_prefetch",
+                ExistingWorkPolicy.REPLACE,
+                prefetchRequest
+            )
+        } else {
+            wm.cancelUniqueWork("evening_track_prefetch")
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -227,23 +347,22 @@ fun HomeDashboardScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("wake_prefs", Context.MODE_PRIVATE) }
-    var alarmHour by remember { mutableIntStateOf(prefs.getInt("alarm_hour", 6)) }
-    var alarmMinute by remember { mutableIntStateOf(prefs.getInt("alarm_min", 30)) }
 
+    var alarms by remember { mutableStateOf(AlarmStorage.loadAlarms(context)) }
     var cachedTitle by remember { mutableStateOf(prefs.getString("cached_track_title", "None yet") ?: "None yet") }
     var cachedSize by remember { mutableStateOf(prefs.getString("cached_track_size", "") ?: "") }
     var cachedTime by remember { mutableLongStateOf(prefs.getLong("cached_track_time", 0L)) }
 
     var isDownloading by remember { mutableStateOf(false) }
     var downloadPhaseText by remember { mutableStateOf("Idle") }
-    var statusBanner by remember { mutableStateOf(if (lastCompleted) "Gauntlet cleared! Have a sharp day." else "Ready") }
+    val statusBanner = if (lastCompleted) "Gauntlet cleared! Have a sharp day." else "Active Alarms: ${alarms.count { it.enabled }}"
 
     val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
-    // Live WorkManager observer loop so download state & completion show immediately
     LaunchedEffect(Unit) {
         val wm = WorkManager.getInstance(context)
         while (true) {
+            alarms = AlarmStorage.loadAlarms(context)
             val infos = withContext(Dispatchers.IO) {
                 wm.getWorkInfosByTag("evening_track_download").get()
             }
@@ -256,7 +375,7 @@ fun HomeDashboardScreen(
                     }
                     WorkInfo.State.RUNNING -> {
                         isDownloading = true
-                        downloadPhaseText = latest.progress.getString("status") ?: "Downloading random track..."
+                        downloadPhaseText = latest.progress.getString("status") ?: "Downloading random song..."
                     }
                     WorkInfo.State.SUCCEEDED -> {
                         isDownloading = false
@@ -292,21 +411,26 @@ fun HomeDashboardScreen(
         }
     }
 
+    fun updateAlarms(updated: List<AlarmItem>) {
+        val sorted = updated.sortedWith(compareBy({ it.hour }, { it.minute }))
+        alarms = sorted
+        AlarmStorage.saveAlarms(context, sorted)
+        AlarmStorage.syncAllAlarms(context, sorted)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF0A0A0A))
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
+            .padding(20.dp)
+            .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Spacer(Modifier.height(12.dp))
         Text("WAKE GAUNTLET", color = Color(0xFF00E5FF), fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Text(statusBanner, color = Color(0xFF00E676), fontSize = 14.sp)
-        Spacer(Modifier.height(20.dp))
-
-        Text("%02d:%02d".format(alarmHour, alarmMinute), color = Color.White, fontSize = 54.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(18.dp))
 
         if (!hasCamera) {
             Button(
@@ -319,23 +443,99 @@ fun HomeDashboardScreen(
             Spacer(Modifier.height(12.dp))
         }
 
+        // Add Alarm Button
         Button(
             onClick = {
+                val now = Calendar.getInstance()
                 TimePickerDialog(context, { _, h, m ->
-                    alarmHour = h
-                    alarmMinute = m
-                    prefs.edit().putInt("alarm_hour", h).putInt("alarm_min", m).apply()
-                    scheduleExactAlarmAndEveningPrefetch(context, h, m)
-                    statusBanner = "Alarm set for %02d:%02d + evening pre-fetch scheduled".format(h, m)
-                }, alarmHour, alarmMinute, true).show()
+                    val newId = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+                    updateAlarms(alarms + AlarmItem(id = newId, hour = h, minute = m, enabled = true))
+                }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), true).show()
             },
             modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
-            Text("Set Alarm Time & Evening Pre-Fetch")
+            Text("+ Add New Alarm", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
 
         Spacer(Modifier.height(14.dp))
 
+        // Multiple Alarms List
+        if (alarms.isEmpty()) {
+            Surface(
+                color = Color(0xFF151920),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No alarms set yet. Tap '+ Add New Alarm' above.",
+                    color = Color.Gray,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(18.dp)
+                )
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                alarms.forEach { alarm ->
+                    Surface(
+                        color = Color(0xFF151920),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = "%02d:%02d".format(alarm.hour, alarm.minute),
+                                    color = if (alarm.enabled) Color.White else Color.Gray,
+                                    fontSize = 32.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (alarm.enabled) "Scheduled" else "Off",
+                                    color = if (alarm.enabled) Color(0xFF00E676) else Color.Gray,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(
+                                    checked = alarm.enabled,
+                                    onCheckedChange = { checked ->
+                                        updateAlarms(alarms.map {
+                                            if (it.id == alarm.id) it.copy(enabled = checked) else it
+                                        })
+                                    }
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = {
+                                        val intent = Intent(context, AlarmReceiver::class.java).apply {
+                                            putExtra("alarm_id", alarm.id)
+                                        }
+                                        val pi = PendingIntent.getBroadcast(
+                                            context, alarm.id, intent,
+                                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                                        )
+                                        (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(pi)
+                                        updateAlarms(alarms.filterNot { it.id == alarm.id })
+                                    },
+                                    contentPadding = PaddingValues(4.dp)
+                                ) {
+                                    Text("✕", color = Color(0xFFFF5252), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Fetch Music Track Button
         OutlinedButton(
             onClick = {
                 val req = OneTimeWorkRequestBuilder<EveningTrackWorker>()
@@ -351,10 +551,10 @@ fun HomeDashboardScreen(
             enabled = !isDownloading,
             modifier = Modifier.fillMaxWidth().height(52.dp)
         ) {
-            Text(if (isDownloading) "Downloading Track..." else "Fetch Tonight's Random Track Now")
+            Text(if (isDownloading) "Downloading Music Track..." else "Fetch New Random Song Now")
         }
 
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
 
         // Live Track Cache Status Card
         Surface(
@@ -363,22 +563,20 @@ fun HomeDashboardScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = when {
-                            isDownloading -> "STATUS: DOWNLOADING"
-                            fileExists -> "STATUS: READY FOR MORNING"
-                            else -> "STATUS: NO TRACK CACHED (USING DEFAULT ALARM)"
-                        },
-                        color = when {
-                            isDownloading -> Color(0xFFFFAB40)
-                            fileExists -> Color(0xFF00E676)
-                            else -> Color(0xFFFF5252)
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Text(
+                    text = when {
+                        isDownloading -> "STATUS: DOWNLOADING SONG"
+                        fileExists -> "STATUS: SONG READY FOR MORNING"
+                        else -> "STATUS: NO SONG CACHED (USING DEFAULT ALARM)"
+                    },
+                    color = when {
+                        isDownloading -> Color(0xFFFFAB40)
+                        fileExists -> Color(0xFF00E676)
+                        else -> Color(0xFFFF5252)
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
 
                 if (isDownloading) {
                     Spacer(Modifier.height(8.dp))
@@ -390,7 +588,7 @@ fun HomeDashboardScreen(
                     Text(downloadPhaseText, color = Color.LightGray, fontSize = 12.sp)
                 } else {
                     Spacer(Modifier.height(6.dp))
-                    Text("Track: $cachedTitle", color = Color.White, fontSize = 13.sp, maxLines = 2)
+                    Text("Song: $cachedTitle", color = Color.White, fontSize = 13.sp, maxLines = 2)
                     if (fileExists) {
                         Text("Size: $cachedSize  •  Fetched: $formattedTime", color = Color.Gray, fontSize = 12.sp)
                     } else if (downloadPhaseText.startsWith("Download failed")) {
@@ -400,7 +598,7 @@ fun HomeDashboardScreen(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(18.dp))
         TextButton(onClick = {
             if (!hasCamera) {
                 onRequestPermissions()
@@ -414,46 +612,4 @@ fun HomeDashboardScreen(
             Text("Test Full Gauntlet Now", color = Color(0xFFFF9800))
         }
     }
-}
-
-fun scheduleExactAlarmAndEveningPrefetch(context: Context, hour: Int, minute: Int) {
-    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
-        context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
-        return
-    }
-
-    val cal = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY, hour)
-        set(Calendar.MINUTE, minute)
-        set(Calendar.SECOND, 0)
-        if (timeInMillis <= System.currentTimeMillis()) {
-            add(Calendar.DAY_OF_YEAR, 1)
-        }
-    }
-
-    val intent = Intent(context, AlarmReceiver::class.java)
-    val pi = PendingIntent.getBroadcast(
-        context, 2001, intent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-    alarmManager.setAlarmClock(AlarmManager.AlarmClockInfo(cal.timeInMillis, pi), pi)
-
-    val prefetchDelay = (cal.timeInMillis - System.currentTimeMillis() - TimeUnit.HOURS.toMillis(7))
-        .coerceAtLeast(5_000L)
-
-    val prefetchRequest = OneTimeWorkRequestBuilder<EveningTrackWorker>()
-        .addTag("evening_track_download")
-        .setInitialDelay(prefetchDelay, TimeUnit.MILLISECONDS)
-        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-        .build()
-
-    WorkManager.getInstance(context).enqueueUniqueWork(
-        "evening_track_prefetch",
-        ExistingWorkPolicy.REPLACE,
-        prefetchRequest
-    )
 }
